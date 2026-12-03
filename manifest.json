@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "VoiceBalance (PoC)",
+  "version": "0.1.0",
+  "description": "Phase 1 feasibility probe: inspects remote WebRTC audio tracks per participant. Nothing leaves the machine.",
+  "minimum_chrome_version": "111",
+  "content_scripts": [
+    {
+      "matches": ["https://discord.com/*", "https://*.discord.com/*"],
+      "js": ["content-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    }
+  ]
+}

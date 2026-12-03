@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>VoiceBalance loopback test</title>
+  <!-- Load the probe first, like document_start would. Run `npm run build` before opening. -->
+  <script src="../dist/content-main.js"></script>
+</head>
+<body>
+  <p>Local loopback: two "participants" (sine tones at -12 dBFS and -30 dBFS RMS) sent over a local
+    RTCPeerConnection pair. No network. Click Start, then open DevTools console.</p>
+  <button id="start">Start</button>
+  <script>
+    document.getElementById('start').onclick = async () => {
+      const ac = new AudioContext();
+      const makeTone = (freq, rmsDb) => {
+        const osc = new OscillatorNode(ac, { frequency: freq });
+        // sine RMS = amp / sqrt(2)
+        const g = new GainNode(ac, { gain: Math.pow(10, rmsDb / 20) * Math.SQRT2 });
+        const dst = ac.createMediaStreamDestination();
+        osc.connect(g).connect(dst);
+        osc.start();
+        return dst.stream;
+      };
+      const a = makeTone(440, -12);
+      const b = makeTone(660, -30);
+
+      const pc1 = new RTCPeerConnection();
+      const pc2 = new RTCPeerConnection();
+      pc1.onicecandidate = (e) => e.candidate && pc2.addIceCandidate(e.candidate);
+      pc2.onicecandidate = (e) => e.candidate && pc1.addIceCandidate(e.candidate);
+      pc2.ontrack = (e) => {
+        const el = new Audio();
+        el.srcObject = e.streams[0];
+        el.play();
+        window.players = (window.players || []).concat(el);
+      };
+      pc1.addTrack(a.getAudioTracks()[0], a);
+      pc1.addTrack(b.getAudioTracks()[0], b);
+      await pc1.setLocalDescription();
+      await pc2.setRemoteDescription(pc1.localDescription);
+      await pc2.setLocalDescription();
+      await pc1.setRemoteDescription(pc2.localDescription);
+    };
+  </script>
+</body>
+</html>
