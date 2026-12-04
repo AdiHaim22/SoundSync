@@ -13,12 +13,21 @@ export interface TrackMonitor {
   keepAlive: HTMLAudioElement;
   source: MediaStreamAudioSourceNode;
   analyser: AnalyserNode;
+  /** Lookahead: playback is delayed slightly so gain changes land before the sound. */
+  delay: DelayNode;
   gain: GainNode;
   buf: Float32Array<ArrayBuffer>;
   routed: boolean;
 }
 
 export const monitors = new Map<string, TrackMonitor>();
+
+/**
+ * Lookahead (seconds) added to playback while VoiceBalance plays a participant.
+ * Measurement sees the sound this much earlier, so a sudden shout is turned
+ * down before it is heard. Small enough not to be noticed in conversation.
+ */
+export const LOOKAHEAD_S = 0.06;
 
 let ctx: AudioContext | null = null;
 
@@ -60,14 +69,18 @@ export function monitorTrack(info: RemoteTrackInfo): void {
   const analyser = ac.createAnalyser();
   analyser.fftSize = 2048; // ~43 ms at 48 kHz
   const gain = ac.createGain();
-  source.connect(analyser);
-  source.connect(gain);
+  const delay = ac.createDelay(0.5);
+  delay.delayTime.value = LOOKAHEAD_S;
+  source.connect(analyser); // measure the undelayed signal...
+  source.connect(delay); // ...and play it a little later
+  delay.connect(gain);
 
   monitors.set(id, {
     stream,
     keepAlive,
     source,
     analyser,
+    delay,
     gain,
     buf: new Float32Array(analyser.fftSize),
     routed: false,
@@ -79,6 +92,7 @@ export function unmonitorTrack(trackId: string): void {
   const m = monitors.get(trackId);
   if (!m) return;
   m.source.disconnect();
+  m.delay.disconnect();
   m.gain.disconnect();
   m.keepAlive.srcObject = null;
   monitors.delete(trackId);

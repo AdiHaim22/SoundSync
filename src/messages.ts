@@ -44,7 +44,15 @@ export interface Settings {
   users: Record<string, UserPrefs>;
 }
 
-export const TARGET_MIN_DB = -48;
+/**
+ * The normalizer equalizes everyone to this fixed reference level; the user's
+ * target then acts as a master volume on top (unaffected by the per-user
+ * correction limits). The lowest target means silence.
+ */
+export const NORMALIZE_REF_DB = -24;
+export const TARGET_MIN_DB = -52;
+/** Targets at or below this are silent. */
+export const TARGET_SILENT_DB = TARGET_MIN_DB;
 export const TARGET_MAX_DB = -12;
 export const TRIM_LIMIT_DB = 12;
 export const LIMIT_MAX_DB = 24;
@@ -123,9 +131,15 @@ export function needsControl(e: EffectiveUser): boolean {
 }
 
 /** Gain to apply (dB) given the normalizer's automatic gain; -Infinity means silent. */
+/** Master volume offset from the target slider (dB); -Infinity at the bottom. */
+export function masterOffsetDb(targetDb: number): number {
+  return targetDb <= TARGET_SILENT_DB + 1e-6 ? -Infinity : targetDb - NORMALIZE_REF_DB;
+}
+
 export function appliedGainDb(e: EffectiveUser, autoGainDb: number): number {
   if (e.muted) return -Infinity;
-  return (e.auto ? autoGainDb : 0) + e.trimDb;
+  if (!e.auto) return e.trimDb;
+  return autoGainDb + masterOffsetDb(e.targetDb) + e.trimDb;
 }
 
 export interface ParticipantSnapshot {

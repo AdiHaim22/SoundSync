@@ -6,7 +6,7 @@ import { appliedGainDb, type EffectiveUser, type ParticipantSnapshot, type Setti
 /**
  * Relative UI scale shared by the target slider and every meter.
  * 70% is the default target (-24 dBFS RMS) and each 1% is 0.4 dB, so
- * 10% = -48 dBFS, 100% = -12 dBFS. It is a listening-level scale, not a
+ * 0% = -52 dBFS (silence for the target), 100% = -12 dBFS. It is a listening-level scale, not a
  * calibrated loudness unit.
  */
 export const REF_PCT = 70;

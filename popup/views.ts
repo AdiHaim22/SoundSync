@@ -391,7 +391,7 @@ export class Detail {
         </div>
         <div class="d-row">
           <label class="inline"><input type="checkbox" class="switch sm" data-r="ownTarget"><span><b>Own target</b><small>Override the global target for this user</small></span></label>
-          <div class="d-slider"><input type="range" min="10" max="100" step="1" data-r="target" aria-label="Individual target volume"><output class="num" data-r="targetVal"></output></div>
+          <div class="d-slider"><input type="range" min="0" max="100" step="1" data-r="target" aria-label="Individual target volume"><output class="num" data-r="targetVal"></output></div>
         </div>
         <div class="d-row">
           <label for="${id('boost')}"><b>Max boost</b><small data-r="boostHint"></small></label>

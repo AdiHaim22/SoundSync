@@ -38,10 +38,11 @@ describe('clamping (whispers and shouts)', () => {
     expect(Math.max(...g)).toBeLessThanOrEqual(DEFAULT_CONFIG.maxGainDb + 1e-9);
   });
 
-  it('limits cut to minGainDb for a shout', () => {
+  it('limits cut to minGainDb for steady loud speech', () => {
     const g = run(make(), sine(-6, 2000));
     expect(last(g)).toBeCloseTo(DEFAULT_CONFIG.minGainDb, 1);
-    expect(Math.min(...g)).toBeGreaterThanOrEqual(DEFAULT_CONFIG.minGainDb - 1e-9);
+    // The shout guard may briefly cut further at the onset, within its extra range.
+    expect(Math.min(...g)).toBeGreaterThanOrEqual(DEFAULT_CONFIG.minGainDb - DEFAULT_CONFIG.shoutExtraCutDb - 1e-9);
   });
 
   it('respects custom limits', () => {
@@ -118,8 +119,10 @@ describe('bursty speech with silences', () => {
 describe('smoothing', () => {
   it('has no sudden jumps between blocks', () => {
     const g = run(make(), concat(sine(-44, 3000), sine(-10, 3000), sine(-44, 3000)));
-    const steps = g.slice(1).map((x, i) => Math.abs(x - g[i]));
-    expect(Math.max(...steps)).toBeLessThan(6);
+    const steps = g.slice(1).map((x, i) => x - g[i]);
+    // Gain may drop quickly (attack, shout guard) but never jumps up abruptly.
+    expect(Math.max(...steps)).toBeLessThan(2);
+    expect(Math.min(...steps)).toBeGreaterThan(-12);
   });
 
   it('reacts faster to a level increase (attack) than to a decrease (release)', () => {
@@ -210,5 +213,40 @@ describe('robustness', () => {
     const n = make();
     blocks(sine(-34, 4000), (b) => n.processBlock(b), 128);
     expect(n.current.gainDb).toBeCloseTo(10, 1);
+  });
+});
+
+describe('shout guard', () => {
+  const shoutRun = (over = {}) => {
+    const n = make(over);
+    run(n, speechLike(-30, 4000)); // settle on normal speech: about +6 dB
+    const settled = n.current.gainDb;
+    const g = run(n, speechLike(-12, 400, 3)); // sudden shout, 18 dB louder
+    return { settled, g };
+  };
+
+  it('cuts the gain within ~100 ms of a sudden shout', () => {
+    const { settled, g } = shoutRun();
+    expect(settled).toBeGreaterThan(5);
+    // 5 blocks of 20 ms = 100 ms after the shout starts
+    expect(g[4]).toBeLessThan(settled - 10);
+  });
+
+  it('is much faster than without the guard', () => {
+    const withGuard = shoutRun().g[4];
+    const without = shoutRun({ shoutWindowMs: 0 }).g[4];
+    expect(withGuard).toBeLessThan(without - 3);
+  });
+
+  it('ignores normal speech dynamics (no pumping on steady speech)', () => {
+    const a = make();
+    const b = make({ shoutWindowMs: 0 });
+    const ga = run(a, speechLike(-30, 6000));
+    const gb = run(b, speechLike(-30, 6000));
+    expect(Math.abs(last(ga) - last(gb))).toBeLessThan(0.5);
+  });
+
+  it('rejects negative guard settings', () => {
+    expect(() => make({ shoutMarginDb: -1 })).toThrow(RangeError);
   });
 });

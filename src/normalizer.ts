@@ -38,6 +38,16 @@ export interface NormalizerConfig {
   hangoverMs: number;
   /** Peak ceiling (dBFS) after gain. The gain is capped so recent peaks stay below it. */
   ceilingDb: number;
+  /**
+   * Shout guard: a short window (ms) that reacts to sudden loud speech before the
+   * main window catches up. Fluctuations up to shoutMarginDb above the level the
+   * current gain was set for are normal dynamics and are ignored; anything louder
+   * is brought to the target at once, cutting up to shoutExtraCutDb beyond
+   * minGainDb. shoutWindowMs = 0 disables it.
+   */
+  shoutWindowMs: number;
+  shoutMarginDb: number;
+  shoutExtraCutDb: number;
 }
 
 export const DEFAULT_CONFIG: NormalizerConfig = {
@@ -53,6 +63,9 @@ export const DEFAULT_CONFIG: NormalizerConfig = {
   gateCloseDb: -55,
   hangoverMs: 300,
   ceilingDb: -1,
+  shoutWindowMs: 100,
+  shoutMarginDb: 6,
+  shoutExtraCutDb: 12,
 };
 
 /** Statistics of one block of audio. */
@@ -79,6 +92,8 @@ export interface ParticipantState {
 }
 
 export const SILENCE_DB = -120;
+/** Minimum rise of the short window over the main window for the shout guard (dB). */
+const SHOUT_RISE_DB = 3;
 
 export function toDb(meanSquare: number): number {
   return meanSquare > 1e-12 ? Math.max(SILENCE_DB, 10 * Math.log10(meanSquare)) : SILENCE_DB;
@@ -115,6 +130,7 @@ function validate(c: NormalizerConfig): void {
   if (!(c.attackMs > 0) || !(c.releaseMs > 0)) fail('attackMs and releaseMs must be > 0');
   if (c.gateCloseDb > c.gateOpenDb) fail('gateCloseDb must be <= gateOpenDb');
   if (c.hangoverMs < 0) fail('hangoverMs must be >= 0');
+  if (c.shoutWindowMs < 0 || c.shoutMarginDb < 0 || c.shoutExtraCutDb < 0) fail('shout guard values must be >= 0');
 }
 
 interface VoicedBlock {
@@ -217,6 +233,25 @@ export class ParticipantNormalizer {
     for (const b of this.window) if (b.peakDb > windowPeakDb) windowPeakDb = b.peakDb;
     desired = Math.min(desired, c.ceilingDb - windowPeakDb);
     desired = Math.max(c.minGainDb, desired);
+
+    // Shout guard: compare the last ~100 ms of speech with the window level.
+    if (c.shoutWindowMs > 0) {
+      let ms = 0;
+      let energy = 0;
+      for (let i = this.window.length - 1; i >= 0 && ms < c.shoutWindowMs; i--) {
+        ms += this.window[i].ms;
+        energy += this.window[i].meanSquare * this.window[i].ms;
+      }
+      const recentDb = toDb(energy / ms);
+      // The level the current gain was set for; a jump well above it is a shout.
+      const assumedDb = c.targetDb - this.state.gainDb;
+      // Also require a real rise over the window, so steady loud speech (already
+      // at the cut limit) is not pushed further down.
+      if (recentDb > assumedDb + c.shoutMarginDb && recentDb > speechDb + SHOUT_RISE_DB) {
+        const guard = c.targetDb - recentDb;
+        desired = Math.max(c.minGainDb - c.shoutExtraCutDb, Math.min(desired, guard));
+      }
+    }
     this.state.targetGainDb = desired;
 
     // 5. Attack/release smoothing in dB.
