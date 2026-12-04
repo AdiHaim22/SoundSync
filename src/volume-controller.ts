@@ -29,10 +29,13 @@ export function applyGain(info: RemoteTrackInfo, db: number): void {
     return;
   }
   const ac = getAudioContext();
-  m.gain.gain.setTargetAtTime(dbToLinear(db), ac.currentTime, 0.02);
+  const els = pageElements(id);
+  // Make dB relative to what the page was playing: the page's own element volume
+  // (e.g. Discord's per-user volume) is the 0 dB reference, so gain(0) sounds unchanged.
+  const base = els.length ? (saved.get(els[0])?.volume ?? els[0].volume) : 1;
+  m.gain.gain.setTargetAtTime(base * dbToLinear(db), ac.currentTime, 0.02);
 
   if (!m.routed) {
-    const els = pageElements(id);
     if (els.length === 0) {
       warn(
         `no page <audio>/<video> element is known for ${shortId(id)}; the page may play it via Web Audio. ` +
@@ -51,7 +54,10 @@ export function applyGain(info: RemoteTrackInfo, db: number): void {
     m.gain.connect(ac.destination);
     m.routed = true;
   }
-  log(`track ${shortId(id)} now played through our GainNode at ${db >= 0 ? '+' : ''}${db} dB`);
+  log(
+    `track ${shortId(id)} now played through our GainNode at ${db >= 0 ? '+' : ''}${db} dB ` +
+      `relative to the page's level (page element volume was ${base.toFixed(2)})`,
+  );
 }
 
 export function restore(info: RemoteTrackInfo): void {
@@ -83,5 +89,10 @@ export function setElementVolume(info: RemoteTrackInfo, volume: number): void {
     if (!saved.has(el)) saved.set(el, { volume: el.volume });
     el.volume = v;
   }
-  log(`set element volume=${v} for ${shortId(info.track.id)} (${els.length} element(s))`);
+  const orig = saved.get(els[0])!.volume;
+  const rel = v > 0 && orig > 0 ? `${(20 * Math.log10(v / orig)).toFixed(1)} dB` : v === 0 ? 'silent' : 'n/a';
+  log(
+    `set element volume=${v} for ${shortId(info.track.id)} (${els.length} element(s)); ` +
+      `page's own volume was ${orig.toFixed(2)} -> change ${rel}`,
+  );
 }
