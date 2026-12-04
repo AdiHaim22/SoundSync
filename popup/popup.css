@@ -45,6 +45,17 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Side panel and separate window: fill whatever space Chrome gives us. */
+html.mode-panel body,
+html.mode-window body {
+  width: 100%;
+  height: 100vh;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 /* Opened as a tab (e.g. the dev preview): centre it. */
 @media (min-width: 760px) and (min-height: 660px) {
   body {
@@ -104,6 +115,7 @@ small,
 }
 
 .app {
+  container-type: inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1756,5 +1768,114 @@ input.switch.sm:checked::after {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ---------- narrow layout (side panel, small windows) ---------- */
+
+@container (max-width: 560px) {
+  .brand-text small,
+  .col-head {
+    display: none;
+  }
+
+  .top,
+  .scroller,
+  .foot {
+    padding-inline: 12px;
+  }
+
+  .global {
+    margin: 0 -12px;
+    padding-inline: 12px;
+  }
+
+  .global {
+    --pad: 12px;
+  }
+
+  .sim-banner {
+    flex-wrap: wrap;
+    padding-inline: 12px;
+  }
+
+  .stat {
+    padding: 8px 10px;
+  }
+
+  .toolbar {
+    flex-wrap: wrap;
+  }
+
+  .search {
+    flex-basis: 100%;
+  }
+
+  .sort {
+    flex: 1;
+  }
+
+  .sort select {
+    flex: 1;
+  }
+
+  /* Rows: name and numbers on top, meter on its own line. */
+  .urow-main,
+  .compact .urow-main {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .who,
+  .compact .who {
+    flex: 1;
+    width: auto;
+  }
+
+  .meter-wrap {
+    order: 5;
+    flex-basis: 100%;
+  }
+
+  .outcol,
+  .compact .outcol {
+    width: auto;
+  }
+
+  .urow {
+    contain-intrinsic-size: auto 86px;
+  }
+
+  .uactions {
+    align-self: flex-start;
+    padding-top: 8px;
+  }
+
+  .d-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .d-row,
+  .s-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .toggle-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .d-slider {
+    width: 100%;
+  }
+
+  .users.view-cards {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  }
+
+  .foot-note {
+    display: none;
   }
 }

@@ -6,6 +6,7 @@ const outdir = 'dist';
 const STATIC = [
   ['manifest.json', 'manifest.json'],
   ['popup/popup.html', 'popup.html'],
+  ['popup/popup.html', 'sidepanel.html'], // same page, docked in Chrome's side panel
   ['popup/popup.css', 'popup.css'],
 ];
 

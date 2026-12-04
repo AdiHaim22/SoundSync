@@ -3,23 +3,43 @@
   "name": "VoiceBalance",
   "version": "0.2.0",
   "description": "Automatically balances the loudness of each person in a Discord voice call, on your side only. Audio never leaves your computer.",
-  "minimum_chrome_version": "111",
-  "permissions": ["storage"],
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "storage",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://discord.com/*",
+    "https://*.discord.com/*"
+  ],
   "action": {
     "default_title": "VoiceBalance",
     "default_popup": "popup.html"
   },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "content_scripts": [
     {
-      "matches": ["https://discord.com/*", "https://*.discord.com/*"],
-      "js": ["content-main.js"],
+      "matches": [
+        "https://discord.com/*",
+        "https://*.discord.com/*"
+      ],
+      "js": [
+        "content-main.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true
     },
     {
-      "matches": ["https://discord.com/*", "https://*.discord.com/*"],
-      "js": ["content-bridge.js"],
+      "matches": [
+        "https://discord.com/*",
+        "https://*.discord.com/*"
+      ],
+      "js": [
+        "content-bridge.js"
+      ],
       "run_at": "document_start"
     }
   ]

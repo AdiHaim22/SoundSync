@@ -5,7 +5,9 @@ voice call, on the listener's side only. **Current state: Phase 3, working on
 Discord web**. The popup ("SoundSync" dashboard) has a target volume, live
 in/out meters, three views (compact list, cards, mixer), per-user settings
 (lock/exclude, mute, manual volume, own target, limits) and an audio settings
-sheet with presets. Nothing is recorded, stored, or sent anywhere.
+sheet with presets. It can also be docked in Chrome's side panel or popped out
+into its own window (buttons in its header); both follow the Discord tab even
+when another tab is active. Nothing is recorded, stored, or sent anywhere.
 
 ## How it works (Discord)
 

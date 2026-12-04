@@ -45,13 +45,40 @@ export function memoryStore(initial: Settings): SettingsStore {
   };
 }
 
+// The popup, the side panel and the pop-out window all talk to the Discord tab.
+// Prefer the tab the user is looking at; otherwise the Discord tab that is
+// playing audio, else the one used most recently. Re-resolved once a second.
+const SERVICE_URLS = ['https://discord.com/*', 'https://*.discord.com/*'];
+const RESOLVE_MS = 1000;
+let targetTab: number | undefined;
+let resolvedAt = 0;
+
+async function resolveTarget(): Promise<number | undefined> {
+  const now = Date.now();
+  if (targetTab !== undefined && now - resolvedAt < RESOLVE_MS) return targetTab;
+  resolvedAt = now;
+  const [current] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tabs = await chrome.tabs.query({ url: SERVICE_URLS });
+  if (current?.id !== undefined && tabs.some((t) => t.id === current.id)) {
+    targetTab = current.id;
+  } else if (tabs.length) {
+    const score = (t: chrome.tabs.Tab) =>
+      (t.audible ? 4e15 : 0) + (t.active ? 2e15 : 0) + ((t as { lastAccessed?: number }).lastAccessed ?? 0);
+    targetTab = tabs.sort((a, b) => score(b) - score(a))[0].id;
+  } else {
+    targetTab = undefined;
+  }
+  return targetTab;
+}
+
 async function ask(req: PopupRequest): Promise<Snapshot | null> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id === undefined) return null;
+  const id = await resolveTarget();
+  if (id === undefined) return null;
   try {
-    return ((await chrome.tabs.sendMessage(tab.id, req)) as Snapshot | null) ?? null;
+    return ((await chrome.tabs.sendMessage(id, req)) as Snapshot | null) ?? null;
   } catch {
-    return null; // no content script in this tab (not a supported site)
+    resolvedAt = 0; // tab closed or reloading: look again next time
+    return null;
   }
 }
 

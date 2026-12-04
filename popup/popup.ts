@@ -31,6 +31,16 @@ const ACCENTS = ['#818CF8', '#38BDF8', '#F472B6', '#FB923C', '#2DD4BF', '#A78BFA
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+/** Where this page is shown: the toolbar popup, Chrome's side panel, or a separate window. */
+type Mode = 'popup' | 'panel' | 'window';
+const MODE: Mode = location.pathname.endsWith('sidepanel.html')
+  ? 'panel'
+  : new URLSearchParams(location.search).get('mode') === 'window'
+    ? 'window'
+    : 'popup';
+document.documentElement.classList.add(`mode-${MODE}`);
+const WINDOW_URL = 'popup.html?mode=window';
+
 function loadUi(): UiPrefs {
   const def: UiPrefs = { view: 'list', compact: false, sort: 'name' };
   try {
@@ -225,6 +235,7 @@ class App implements AppContext {
       this.rebuildAll();
     });
     e.settingsBtn.addEventListener('click', () => this.openSettings());
+    this.setupPlacement();
     e.search.addEventListener('input', () => {
       this.search = e.search.value.trim().toLowerCase();
       this.applyOrder(true);
@@ -294,6 +305,48 @@ class App implements AppContext {
       }
     });
     this.applyUiClasses();
+  }
+
+  /** Buttons to move the dashboard into Chrome's side panel or its own window. */
+  private setupPlacement(): void {
+    if (typeof chrome === 'undefined' || !chrome.windows) return; // dev preview
+    const panelBtn = $<HTMLButtonElement>('panelBtn');
+    const popoutBtn = $<HTMLButtonElement>('popoutBtn');
+    const label = (b: HTMLButtonElement, name: 'panel' | 'popout', text: string) => {
+      b.innerHTML = icon(name, 16);
+      b.dataset.tip = text;
+      b.setAttribute('aria-label', text);
+      b.hidden = false;
+    };
+    if (MODE !== 'panel' && chrome.sidePanel?.open) {
+      label(panelBtn, 'panel', 'Open in the side panel (stays open next to Discord)');
+      // sidePanel.open() must run directly in the click, so the window id is looked up beforehand.
+      let windowId: number | undefined;
+      const refresh = () =>
+        void chrome.windows.getLastFocused({ windowTypes: ['normal'] }).then((w) => (windowId = w.id));
+      refresh();
+      panelBtn.addEventListener('pointerenter', refresh);
+      panelBtn.addEventListener('focus', refresh);
+      panelBtn.addEventListener('click', () => {
+        if (windowId === undefined) return;
+        void chrome.sidePanel.open({ windowId }).then(() => {
+          if (MODE === 'popup') window.close();
+        });
+      });
+    }
+    if (MODE !== 'window') {
+      label(popoutBtn, 'popout', 'Open in a separate window');
+      popoutBtn.addEventListener('click', async () => {
+        const url = chrome.runtime.getURL(WINDOW_URL);
+        const [existing] = await chrome.runtime.getContexts({ documentUrls: [url] });
+        if (existing?.windowId !== undefined && existing.windowId >= 0) {
+          await chrome.windows.update(existing.windowId, { focused: true });
+        } else {
+          await chrome.windows.create({ url, type: 'popup', width: 700, height: 680 });
+        }
+        if (MODE === 'popup') window.close();
+      });
+    }
   }
 
   private saveUi(): void {
