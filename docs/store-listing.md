@@ -67,7 +67,7 @@ Bump `version` in both `manifest.json` and `package.json` before each new upload
 - I do not use or transfer user data for purposes that are unrelated to my item's single purpose.
 - I do not use or transfer user data to determine creditworthiness or for lending purposes.
 
-**Privacy policy URL**: public link to `PRIVACY.md` (see the hosting note in the README).
+**Privacy policy URL**: https://github.com/AdiHaim22/SoundSync/blob/main/PRIVACY.md
 
 ## Distribution tab
 
