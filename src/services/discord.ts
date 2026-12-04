@@ -226,22 +226,70 @@ export function discordDomProbe(): Record<string, unknown>[] {
   return rows;
 }
 
+// ---- Own user id ------------------------------------------------------------
+// The client's voice IDENTIFY (op 0) carries our own user id. We only read it,
+// to leave ourselves out when matching the member list to unidentified tracks.
+let selfUserId: string | null = null;
+
+function peekOutgoing(data: string): void {
+  if (selfUserId || !data.includes('"op":0')) return;
+  try {
+    const msg = JSON.parse(data) as { op?: number; d?: { user_id?: unknown } };
+    if (msg.op === 0 && msg.d?.user_id) {
+      selfUserId = String(msg.d.user_id);
+      log(`discord: own user id ${selfUserId}`);
+    }
+  } catch {
+    /* not JSON */
+  }
+}
+
+export function discordSelfUserId(): string | null {
+  return selfUserId;
+}
+
+/**
+ * Name for a track whose user is not known yet (Discord only tells us who owns a
+ * track once that person speaks). By elimination: when exactly one track is
+ * unidentified and exactly one channel member (other than us) is not matched to
+ * any identified participant, they are the same person.
+ */
+export function nameByElimination(unidentifiedTracks: number, identifiedUserIds: string[]): string | null {
+  if (unidentifiedTracks !== 1) return null;
+  const known = new Set(identifiedUserIds);
+  const knownNames = new Set(identifiedUserIds.map((id) => discordDisplayName(id)).filter(Boolean));
+  const members = readVoiceMembers().filter((m) => {
+    if (m.userId) return m.userId !== selfUserId && !known.has(m.userId);
+    return !knownNames.has(m.name);
+  });
+  // Members without an id in their avatar might be us; only trust a single clear candidate.
+  if (members.length !== 1) return null;
+  if (members[0].userId === null && selfUserId === null) return null;
+  return members[0].name;
+}
+
 export function installDiscordHooks(): void {
   const NativeWebSocket = window.WebSocket;
   if (!NativeWebSocket) return;
 
   class VBWebSocket extends NativeWebSocket {
+    #voice = false;
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols);
       try {
         const host = new URL(String(url)).hostname;
         if (VOICE_HOST.test(host)) {
+          this.#voice = true;
           log(`discord: voice gateway socket opened (${host})`);
           this.addEventListener('message', onVoiceMessage);
         }
       } catch (e) {
         warn('discord WebSocket hook error', e);
       }
+    }
+    override send(data: Parameters<WebSocket["send"]>[0]): void {
+      if (this.#voice && typeof data === 'string') peekOutgoing(data);
+      super.send(data);
     }
   }
   Object.defineProperty(VBWebSocket, 'name', { value: 'WebSocket' });

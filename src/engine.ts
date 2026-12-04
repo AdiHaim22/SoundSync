@@ -24,7 +24,7 @@ import {
 import { Normalizer, blockStats, dbToLinear, peakToDb, toDb } from './normalizer';
 import { normalizerConfig, userOverrides } from './tuning';
 import { getPageVolume, isControlled, releaseControl, takeControl } from './playback-hooks';
-import { discordDisplayName, learnFromSpeaking } from './services/discord';
+import { discordDisplayName, learnFromSpeaking, nameByElimination } from './services/discord';
 import { elementsByTrackId, participantFor, tracks, type RemoteTrackInfo } from './state';
 
 const TICK_MS = 50;
@@ -66,7 +66,15 @@ function displayName(key: string): string {
     const n = discordDisplayName(key);
     if (n) return n;
   }
-  if (key.startsWith('track:')) return `Track ${shortId(key.slice(6))}`;
+  if (key.startsWith('track:')) {
+    if (isDiscord) {
+      const keys = [...tracks.values()].map(participantKey);
+      const unidentified = keys.filter((k) => k.startsWith('track:')).length;
+      const n = nameByElimination(unidentified, keys.filter((k) => !k.startsWith('track:')));
+      if (n) return n;
+    }
+    return `Not identified yet · ${shortId(key.slice(6)).slice(0, 4)}`;
+  }
   return `User …${key.slice(-4)}`;
 }
 
