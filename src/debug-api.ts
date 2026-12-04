@@ -4,6 +4,7 @@
 import { monitors } from './audio-monitor';
 import { participantKey, setLevelLogging, snapshot } from './engine';
 import { log, shortId, table, warn } from './log';
+import { discordDomProbe } from './services/discord';
 import {
   displayNameFor,
   elementsByTrackId,
@@ -30,6 +31,7 @@ const api = {
   __vb.name('<id>', 'Name')   label a participant (track id, user id or name); saved for next time
   __vb.name('<id>', null)     remove a label
   __vb.names()                list saved labels
+  __vb.domProbe()             diagnostics: how Discord shows the voice channel members
   __vb.pcs()                  list peer connections
 Settings (on/off, target, exclusions) live in the extension popup.`);
   },
@@ -95,6 +97,17 @@ Settings (on/off, target, exclusions) live in the extension popup.`);
   },
   names() {
     table([...participantNames.entries()].map(([user, name]) => ({ user, name })));
+  },
+  /** Diagnostics for automatic name detection: how Discord renders the voice channel. */
+  domProbe() {
+    const speakingNow = snapshot()
+      .participants.filter((p) => p.speaking)
+      .map((p) => `${p.name} (${p.key})`);
+    log(`speaking now according to the audio: ${speakingNow.join(', ') || 'nobody'}`);
+    const rows = discordDomProbe();
+    log(`found ${rows.length} candidate element(s) in the page`);
+    table(rows);
+    return rows;
   },
 };
 

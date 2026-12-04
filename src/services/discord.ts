@@ -86,6 +86,60 @@ export function discordDisplayName(userId: string): string | null {
   return name;
 }
 
+// ---- DOM diagnostics ---------------------------------------------------------
+// Collects how Discord renders the people in the voice channel, so we can design
+// automatic name detection. Read-only; prints to the local console only.
+
+function classChain(el: Element, levels: number): string {
+  const out: string[] = [];
+  let cur: Element | null = el;
+  for (let i = 0; cur && i < levels; i++, cur = cur.parentElement) {
+    const cls = typeof cur.className === 'string' ? cur.className : '';
+    const short = cls
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((c) => c.replace(/_[a-z0-9]{4,}$/i, '').replace(/-[a-zA-Z0-9_]{5,}$/, ''))
+      .slice(0, 3)
+      .join('.');
+    out.push(`${cur.tagName.toLowerCase()}${short ? '.' + short : ''}`);
+  }
+  return out.join(' < ');
+}
+
+function avatarUrlOf(el: Element): string {
+  const src = el instanceof HTMLImageElement ? el.src : '';
+  const bg = (el as HTMLElement).style?.backgroundImage ?? '';
+  const url = src || bg;
+  const m = url.match(/\/(avatars\/\d+|embed\/avatars\/\d+|guilds\/\d+\/users\/\d+\/avatars)/);
+  return m ? m[1] : url ? '(other image)' : '';
+}
+
+export function discordDomProbe(): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = [];
+  const seen = new Set<Element>();
+  const add = (kind: string, el: Element) => {
+    if (seen.has(el) || rows.length >= 60) return;
+    seen.add(el);
+    rows.push({
+      kind,
+      avatar: avatarUrlOf(el),
+      ariaLabel: el.getAttribute('aria-label') ?? el.closest('[aria-label]')?.getAttribute('aria-label') ?? '',
+      nearText: textNear(el) ?? '',
+      speakingClass: !!el.closest('[class*="speaking" i], [class*="Speaking"]') || /speaking/i.test(String(el.className)),
+      dataAttrs: [...el.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `${a.name}=${a.value.slice(0, 30)}`).join(' '),
+      path: classChain(el, 6),
+    });
+  };
+  document
+    .querySelectorAll('[class*="voiceUser" i], [class*="voiceUsers" i] [class*="content" i]')
+    .forEach((el) => add('voiceUser', el));
+  document
+    .querySelectorAll('img[src*="/avatars/"], [style*="/avatars/"]')
+    .forEach((el) => add('avatar', el));
+  document.querySelectorAll('[class*="speaking" i]').forEach((el) => add('speaking', el));
+  return rows;
+}
+
 export function installDiscordHooks(): void {
   const NativeWebSocket = window.WebSocket;
   if (!NativeWebSocket) return;
