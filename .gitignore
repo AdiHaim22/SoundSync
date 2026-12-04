@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.log
 release/
+# Local-only: contains real Discord names and IDs
+tests/discord-dom-fixture.html
