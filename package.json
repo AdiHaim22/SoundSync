@@ -1,5 +1,5 @@
 {
-  "name": "voicebalance",
+  "name": "soundsync",
   "version": "0.1.0",
   "private": true,
   "description": "Per-participant loudness normalization for browser voice calls (Phase 1 PoC)",

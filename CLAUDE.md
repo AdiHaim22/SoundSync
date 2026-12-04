@@ -1,4 +1,4 @@
-# VoiceBalance
+# SoundSync
 
 A browser extension (Chrome, Manifest V3) that automatically normalizes the loudness of each participant in a voice/video call, on the listener's side only. First target: Discord web. Later targets: Google Meet, Zoom web, and eventually desktop apps.
 
@@ -59,7 +59,7 @@ Test with synthetic signals (sine waves at known levels, speech-like bursts with
 ## Suggested structure
 
 ```text
-VoiceBalance/
+SoundSync/
 ├── manifest.json
 ├── src/
 │   ├── content-main.ts        # MAIN-world hook for RTCPeerConnection

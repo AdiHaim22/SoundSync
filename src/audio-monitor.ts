@@ -23,7 +23,7 @@ export interface TrackMonitor {
 export const monitors = new Map<string, TrackMonitor>();
 
 /**
- * Lookahead (seconds) added to playback while VoiceBalance plays a participant.
+ * Lookahead (seconds) added to playback while SoundSync plays a participant.
  * Measurement sees the sound this much earlier, so a sudden shout is turned
  * down before it is heard. Small enough not to be noticed in conversation.
  */

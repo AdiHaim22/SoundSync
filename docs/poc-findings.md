@@ -92,8 +92,8 @@ about -36.2 dBFS. This confirms the core problem the extension is meant to solve
 
 - **How should our correction combine with Discord's per-user sliders?** Today users set
   these sliders by hand to compensate for loud and quiet people, which is exactly what
-  VoiceBalance automates. Options:
-  - ignore the slider while VoiceBalance is on, and give back Discord's value when it is
+  SoundSync automates. Options:
+  - ignore the slider while SoundSync is on, and give back Discord's value when it is
     turned off;
   - multiply our correction by the slider, treating it as a personal preference.
 

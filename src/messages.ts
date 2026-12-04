@@ -6,7 +6,7 @@ export interface UserPrefs {
   name?: string;
   /** Automatic normalization for this user. Undefined: follow Settings.autoNewUsers. */
   auto?: boolean;
-  /** Muted locally by VoiceBalance (on top of anything the page does). */
+  /** Muted locally by SoundSync (on top of anything the page does). */
   muted?: boolean;
   /** Manual volume trim in dB, applied after the automatic correction. */
   trimDb?: number;
@@ -125,7 +125,7 @@ export function effectiveUser(s: Settings, key: string): EffectiveUser {
   return eff;
 }
 
-/** True when VoiceBalance must play this user itself (instead of leaving it to the page). */
+/** True when SoundSync must play this user itself (instead of leaving it to the page). */
 export function needsControl(e: EffectiveUser): boolean {
   return e.auto || e.muted || e.trimDb !== 0;
 }
@@ -162,7 +162,7 @@ export interface ParticipantSnapshot {
   speaking: boolean;
   /** Automatic normalization off for this user (locked). */
   excluded: boolean;
-  /** True while VoiceBalance is actually playing this participant. */
+  /** True while SoundSync is actually playing this participant. */
   controlled: boolean;
   /** Muted by the page (local mute, deafen, volume 0). */
   pageMuted: boolean;
@@ -184,8 +184,8 @@ export interface Snapshot {
 }
 
 /** window.postMessage envelope tags. */
-export const FROM_BRIDGE = 'voicebalance-bridge';
-export const FROM_MAIN = 'voicebalance-main';
+export const FROM_BRIDGE = 'soundsync-bridge';
+export const FROM_MAIN = 'soundsync-main';
 
 export type BridgeToMain =
   | { source: typeof FROM_BRIDGE; type: 'settings'; settings: Settings }

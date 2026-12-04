@@ -8,7 +8,7 @@
 //      the page exactly as it was.
 //
 // The page's per-user volume (Discord's "User Volume" slider) is intentionally
-// ignored while VoiceBalance controls a participant, and restored when it stops.
+// ignored while SoundSync controls a participant, and restored when it stops.
 
 import { getAudioContext, hasAudioContext, monitors } from './audio-monitor';
 import { log, shortId } from './log';

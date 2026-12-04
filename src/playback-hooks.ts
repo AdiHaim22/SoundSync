@@ -57,7 +57,7 @@ function remoteTrackIdsOf(el: HTMLMediaElement): string[] {
 }
 
 // ---- Controlled volume -------------------------------------------------------
-// While VoiceBalance controls an element, the page still reads and writes its
+// While SoundSync controls an element, the page still reads and writes its
 // own volume value (remembered in pageVolumes), but the element is actually kept
 // silent because we play the participant through our own Web Audio graph.
 // releaseControl() puts the page's value back, so disabling restores everything.

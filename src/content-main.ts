@@ -13,7 +13,7 @@ import { installPeerConnectionHook } from './peer-hook';
 import { installPlaybackHooks } from './playback-hooks';
 import { installDiscordHooks } from './services/discord';
 
-const FLAG = '__voiceBalanceInstalled';
+const FLAG = '__soundSyncInstalled';
 const w = window as unknown as Record<string, unknown>;
 
 function post(msg: MainToBridge): void {

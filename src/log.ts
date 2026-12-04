@@ -5,7 +5,7 @@ const nativeLog = console.log.bind(console);
 const nativeWarn = console.warn.bind(console);
 const nativeTable = console.table.bind(console);
 
-const TAG = '%c[VoiceBalance]';
+const TAG = '%c[SoundSync]';
 const STYLE = 'color:#7c5cff;font-weight:bold';
 
 export function log(...args: unknown[]): void {

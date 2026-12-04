@@ -1,6 +1,6 @@
-# VoiceBalance
+# SoundSync
 
-**Stop riding the volume sliders.** VoiceBalance is a Chrome extension that
+**Stop riding the volume sliders.** SoundSync is a Chrome extension that
 automatically evens out how loud each person sounds in a Discord voice call,
 so the quiet friend and the loud friend end up at the same level for you.
 
@@ -16,7 +16,7 @@ audio ever leaves your computer.
 
 Everyone in a call has a different mic, distance, gain and voice. Setting every
 Discord user slider to the same percentage does not make them sound equally
-loud. VoiceBalance listens to each person separately, measures how loud they
+loud. SoundSync listens to each person separately, measures how loud they
 actually are, and adjusts each one toward a single target volume that you pick.
 
 ## What it does
@@ -41,18 +41,18 @@ actually are, and adjusts each one toward a single target volume that you pick.
 
 ### Option A: from a release ZIP (easiest)
 
-1. Download the latest `voicebalance-x.y.z.zip` from the [Releases](../../releases) page and unzip it.
+1. Download the latest `soundsync-x.y.z.zip` from the [Releases](../../releases) page and unzip it.
 2. Open `chrome://extensions` and turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select the unzipped folder.
-4. Pin the VoiceBalance icon from the puzzle-piece menu.
+4. Pin the SoundSync icon from the puzzle-piece menu.
 
 ### Option B: build from source
 
 Requires [Node.js](https://nodejs.org/) 20+.
 
 ```powershell
-git clone https://github.com/AdiHaim22/VoiceBalance.git
-cd VoiceBalance
+git clone https://github.com/AdiHaim22/SoundSync.git
+cd SoundSync
 npm install
 npm run build
 ```
@@ -65,7 +65,7 @@ After rebuilding, click the reload icon on the extension card and reload the Dis
 1. Open [discord.com/app](https://discord.com/app) in Chrome (the web version, not the desktop app).
    If Discord was already open before you installed the extension, reload the tab.
 2. Join a voice channel.
-3. Click the VoiceBalance icon. You will see everyone in the call with live meters.
+3. Click the SoundSync icon. You will see everyone in the call with live meters.
 4. Set the **target volume**. Everyone is pulled toward that level as they speak.
 5. Click a person to open their settings (exclude, mute, manual volume, own target).
 6. Use the power toggle to turn everything off and get Discord's normal audio back.
