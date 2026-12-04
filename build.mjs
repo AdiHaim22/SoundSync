@@ -8,6 +8,10 @@ const STATIC = [
   ['popup/popup.html', 'popup.html'],
   ['popup/popup.html', 'sidepanel.html'], // same page, docked in Chrome's side panel
   ['popup/popup.css', 'popup.css'],
+  ['icons/icon-16.png', 'icons/icon-16.png'],
+  ['icons/icon-32.png', 'icons/icon-32.png'],
+  ['icons/icon-48.png', 'icons/icon-48.png'],
+  ['icons/icon-128.png', 'icons/icon-128.png'],
 ];
 
 const copyStatic = {
@@ -15,7 +19,7 @@ const copyStatic = {
   setup(build) {
     build.onEnd(async (result) => {
       if (result.errors.length) return;
-      await mkdir(outdir, { recursive: true });
+      await mkdir(`${outdir}/icons`, { recursive: true });
       for (const [from, to] of STATIC) await copyFile(from, `${outdir}/${to}`);
       console.log(`[build] ${new Date().toLocaleTimeString()} ok -> ${outdir}/`);
     });

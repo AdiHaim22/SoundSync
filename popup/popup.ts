@@ -199,7 +199,7 @@ class App implements AppContext {
 
   private setupStatic(): void {
     const e = this.el;
-    $('logo').innerHTML = icon('waveform', 18);
+    $('logo').innerHTML = '<img src="icons/icon-48.png" alt="">';
     $('searchIcon').innerHTML = icon('search', 14);
     $('sortIcon').innerHTML = icon('sort', 14);
     e.settingsBtn.innerHTML = icon('settings', 16);
