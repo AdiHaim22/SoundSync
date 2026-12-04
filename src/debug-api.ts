@@ -20,6 +20,7 @@ const api = {
   __vb.state()                what the popup sees: participants, gains, settings
   __vb.tracks()               low-level table of remote audio tracks
   __vb.levels(true|false)     turn the 1-second level log on/off
+  __vb.nameOf('<user id>')    the name shown for a user id
   __vb.voiceMembers()         names detected automatically from the voice channel list
   __vb.domProbe()             diagnostics: how Discord shows the voice channel members
   __vb.pcs()                  list peer connections
@@ -70,6 +71,10 @@ Settings (on/off, target, exclusions) live in the extension popup.`);
         audioReceivers: pc.getReceivers().filter((r) => r.track?.kind === 'audio').length,
       })),
     );
+  },
+  /** The name the extension would show for a Discord user id. */
+  nameOf(userId: string) {
+    return discordDisplayName(String(userId));
   },
   /** Names detected automatically from Discord's voice channel list. */
   voiceMembers() {

@@ -87,6 +87,12 @@ export interface VoiceMember {
 let voiceListCache: { at: number; members: VoiceMember[] } = { at: 0, members: [] };
 /** Names learned by correlating speaking indicators with audio, per session. */
 const learnedNames = new Map<string, string>();
+/**
+ * Every name seen for a user id during this page session (memory only; gone on
+ * reload). Lets names survive when the voice channel list is not on screen,
+ * e.g. while browsing another server during the call.
+ */
+const sessionNames = new Map<string, string>();
 
 function userIdFromUrl(url: string): string | null {
   for (const re of AVATAR_ID_RES) {
@@ -122,6 +128,7 @@ export function readVoiceMembers(): VoiceMember[] {
     /* DOM changed: fall back to other sources */
   }
   voiceListCache = { at: now, members };
+  for (const m of members) if (m.userId) sessionNames.set(m.userId, m.name);
   return members;
 }
 
@@ -141,16 +148,24 @@ function nameFromAnyAvatar(userId: string): string | null {
 }
 
 export function discordDisplayName(userId: string): string | null {
+  // The voice list is the freshest source (it also updates sessionNames).
   const fromList = readVoiceMembers().find((m) => m.userId === userId);
   if (fromList) return fromList.name;
   const learned = learnedNames.get(userId);
   if (learned) return learned;
   const cached = nameCache.get(userId);
   const now = Date.now();
-  if (cached && now - cached.at < NAME_TTL_MS) return cached.name;
-  const name = nameFromAnyAvatar(userId);
-  nameCache.set(userId, { name, at: now });
-  return name;
+  let name = cached && now - cached.at < NAME_TTL_MS ? cached.name : null;
+  if (!cached || now - cached.at >= NAME_TTL_MS) {
+    name = nameFromAnyAvatar(userId);
+    nameCache.set(userId, { name, at: now });
+  }
+  if (name) {
+    sessionNames.set(userId, name);
+    return name;
+  }
+  // Not on screen right now: use the last name we saw this session.
+  return sessionNames.get(userId) ?? null;
 }
 
 /**
