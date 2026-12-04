@@ -4,6 +4,7 @@
 
 import {
   LIMIT_MAX_DB,
+  NAME_MAX_LENGTH,
   TARGET_MAX_DB,
   TARGET_MIN_DB,
   TRIM_LIMIT_DB,
@@ -58,7 +59,10 @@ function setTip(el: HTMLElement | null, text: string): void {
 }
 
 export class UserItem {
+  /** Snapshot with the user's custom display name applied (if any). */
   p: ParticipantSnapshot;
+  /** Name detected by the service (or the engine's fallback label). */
+  autoName: string;
   eff!: EffectiveUser;
   d!: Derived;
   lastSpokeAt = 0;
@@ -80,6 +84,7 @@ export class UserItem {
     private ctx: AppContext,
   ) {
     this.p = p;
+    this.autoName = p.name;
     this.refresh(p, 0);
   }
 
@@ -89,12 +94,16 @@ export class UserItem {
 
   /** Re-derive status after a settings change (no new data). */
   recompute(): void {
+    const custom = this.ctx.settings.users[this.p.key]?.name;
+    const name = custom ?? this.autoName;
+    if (this.p.name !== name) this.p = { ...this.p, name };
     this.eff = effectiveUser(this.ctx.settings, this.p.key);
     this.d = derive(this.p, this.eff, this.ctx.settings);
   }
 
   /** New data from a poll (cheap; no DOM). */
   refresh(p: ParticipantSnapshot, now: number): void {
+    this.autoName = p.name;
     this.p = p;
     this.recompute();
     if (p.speaking) this.lastSpokeAt = now;
@@ -159,6 +168,7 @@ export class UserItem {
     const q = <T extends HTMLElement>(sel: string) => el.querySelector<T>(sel);
     this.refs = {
       name: q('.uname'),
+      avatar: q('.avatar'),
       status: q('.ustatus'),
       inVal: q('.in-val'),
       outVal: q('.out-val'),
@@ -228,7 +238,8 @@ export class UserItem {
     this.el.classList.toggle('speaking', p.speaking && d.status !== 'muted');
     this.el.classList.toggle('custom', eff.custom);
     setText(refs.name, p.name);
-    if (refs.name) refs.name.title = p.name;
+    if (refs.name) refs.name.title = p.name === this.autoName ? p.name : `${p.name} (${this.autoName})`;
+    setText(refs.avatar, initials(p.name));
     let statusText = STATUS_LABEL[d.status];
     if (d.atLimit && d.status !== 'muted' && d.status !== 'locked') statusText += ' · at limit';
     if (eff.custom && this.view !== 'mixer') statusText += ' · custom';
@@ -363,6 +374,13 @@ export class Detail {
         <span class="d-legend"><i class="lg-in"></i>Incoming <i class="lg-out"></i>Output <i class="lg-t"></i>Target · last 30 s</span>
       </div>
       <div class="d-controls">
+        <div class="d-row">
+          <label for="${id('name')}"><b>Display name</b><small data-r="nameHint">Only shown to you</small></label>
+          <div class="d-name">
+            <input id="${id('name')}" type="text" maxlength="${NAME_MAX_LENGTH}" autocomplete="off" spellcheck="false" data-r="name">
+            <button type="button" class="icon-btn sm" data-r="nameReset">${icon('reset', 13)}</button>
+          </div>
+        </div>
         <label class="d-row toggle-row">
           <span><b>Automatic normalization</b><small>Off: SoundSync leaves this user's volume alone</small></span>
           <input type="checkbox" class="switch" data-r="auto">
@@ -396,6 +414,27 @@ export class Detail {
 
     const r = this.refs as Record<string, HTMLInputElement>;
     const set = (patch: Partial<Record<keyof UserPrefs, unknown>>) => ctx.setUser(key, patch);
+    const saveName = () => {
+      const v = r.name.value.replace(/\s+/g, ' ').trim();
+      set({ name: v && v !== item.autoName ? v : undefined });
+    };
+    r.name.addEventListener('change', saveName);
+    r.name.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        saveName();
+        r.name.blur();
+      } else if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        r.name.value = item.p.name;
+        r.name.blur();
+      }
+    });
+    r.nameReset.dataset.tip = 'Use the name from Discord';
+    r.nameReset.setAttribute('aria-label', 'Use the name from Discord');
+    r.nameReset.addEventListener('click', () => {
+      set({ name: undefined });
+      r.name.value = item.autoName;
+    });
     r.auto.addEventListener('change', () => set({ auto: r.auto.checked }));
     r.trim.addEventListener('input', () => set({ trimDb: Number(r.trim.value) || undefined }));
     r.ownTarget.addEventListener('change', () =>
@@ -437,6 +476,11 @@ export class Detail {
 
     const inputs = r as Record<string, HTMLInputElement>;
     const idle = (el: HTMLInputElement) => document.activeElement !== el;
+    const customName = s.users[p.key]?.name !== undefined;
+    if (idle(inputs.name) && inputs.name.value !== p.name) inputs.name.value = p.name;
+    inputs.name.placeholder = this.item.autoName;
+    r.nameReset.hidden = !customName;
+    setText(r.nameHint, customName ? `Discord name: ${this.item.autoName}` : 'Only shown to you');
     if (idle(inputs.auto)) inputs.auto.checked = eff.auto;
     if (idle(inputs.trim)) inputs.trim.value = String(eff.trimDb);
     setText(r.trimVal, fmtDb(eff.trimDb));

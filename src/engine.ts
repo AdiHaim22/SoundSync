@@ -188,7 +188,7 @@ function tick(): void {
     lastLevelLog = now;
     const line = [...views.values()]
       .filter((v) => v.inDb > -60)
-      .map((v) => `[${displayName(v.key)}] in ${v.inDb.toFixed(1)} gain ${normalizer.gainDb(v.key).toFixed(1)} dB`)
+      .map((v) => `[${settings.users[v.key]?.name ?? displayName(v.key)}] in ${v.inDb.toFixed(1)} gain ${normalizer.gainDb(v.key).toFixed(1)} dB`)
       .join('   ');
     if (line) log(`levels: ${line}`);
   }

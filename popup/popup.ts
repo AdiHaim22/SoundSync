@@ -120,7 +120,7 @@ class App implements AppContext {
         return app.settings;
       },
       update: (patch) => this.update(patch),
-      nameOf: (key) => this.items.get(key)?.p.name ?? `User …${key.slice(-4)}`,
+      nameOf: (key) => this.settings.users[key]?.name ?? this.items.get(key)?.p.name ?? `User …${key.slice(-4)}`,
       clearUser: (key) => this.replaceUser(key, null),
       clearAllUsers: () => this.update({ users: {} }),
       close: () => this.closeSettings(),
@@ -155,6 +155,10 @@ class App implements AppContext {
     // "auto" equal to the default for new users is not an individual setting.
     if (cur.auto === this.settings.autoNewUsers) delete cur.auto;
     this.replaceUser(key, cur as UserPrefs);
+    if ('name' in patch) {
+      if (this.ui.sort === 'name') this.resort();
+      else this.applyOrder(true); // search results may change
+    }
   }
 
   resetUser(key: string): void {
@@ -467,7 +471,7 @@ class App implements AppContext {
       seen.add(p.key);
       const it = this.items.get(p.key);
       if (it) {
-        if (it.p.name !== p.name) membership = true; // name resolved later: re-sort by name
+        if (it.autoName !== p.name) membership = true; // name resolved later: re-sort by name
         it.refresh(p, now);
       } else {
         this.items.set(p.key, new UserItem(p, this));

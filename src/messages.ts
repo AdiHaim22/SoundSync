@@ -2,6 +2,8 @@
 
 /** Per-participant preferences, keyed by participant key. All fields optional. */
 export interface UserPrefs {
+  /** Display name chosen by the user (shown only to them). */
+  name?: string;
   /** Automatic normalization for this user. Undefined: follow Settings.autoNewUsers. */
   auto?: boolean;
   /** Muted locally by VoiceBalance (on top of anything the page does). */
@@ -46,6 +48,7 @@ export const TARGET_MIN_DB = -48;
 export const TARGET_MAX_DB = -12;
 export const TRIM_LIMIT_DB = 12;
 export const LIMIT_MAX_DB = 24;
+export const NAME_MAX_LENGTH = 40;
 
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
@@ -191,6 +194,10 @@ function sanitizeUser(raw: unknown): UserPrefs | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const u: UserPrefs = {};
+  if (typeof r.name === 'string') {
+    const n = r.name.replace(/\s+/g, ' ').trim().slice(0, NAME_MAX_LENGTH);
+    if (n) u.name = n;
+  }
   if (typeof r.auto === 'boolean') u.auto = r.auto;
   if (r.muted === true) u.muted = true;
   if (r.trimDb !== undefined) {

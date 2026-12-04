@@ -19,6 +19,14 @@ describe('settings', () => {
     expect(s.users.b).toBeUndefined();
   });
 
+  it('keeps a trimmed custom name and drops empty ones', () => {
+    const s = sanitizeSettings({ users: { a: { name: '  Dani   B ' }, b: { name: '   ' }, c: { name: 'x'.repeat(80) } } } as never);
+    expect(s.users.a).toEqual({ name: 'Dani B' });
+    expect(s.users.b).toBeUndefined();
+    expect(s.users.c.name).toHaveLength(40);
+    expect(effectiveUser(s, 'a').custom).toBe(false); // a name is not an audio override
+  });
+
   it('new users follow autoNewUsers', () => {
     const s = sanitizeSettings({ autoNewUsers: false });
     expect(effectiveUser(s, 'x').auto).toBe(false);

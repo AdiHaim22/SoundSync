@@ -105,7 +105,7 @@ export class SettingsPanel {
           ${toggleRow('autoNewUsers', 'Auto-balance new users', 'Off: people who join start locked (excluded)')}
           ${toggleRow('rememberUsers', 'Remember individual user settings', 'Off: per-user settings reset when Discord reloads')}
           <div class="s-users-head">
-            <span class="lbl"><b>User-specific settings</b><small>Exclusions, mutes and overrides</small></span>
+            <span class="lbl"><b>User-specific settings</b><small>Names, exclusions, mutes and overrides</small></span>
             <button type="button" class="btn ghost sm" data-a="clearAll">${icon('reset', 13)}<span>Clear all</span></button>
           </div>
           <ul class="s-users"></ul>
@@ -206,6 +206,7 @@ export class SettingsPanel {
       ? entries
           .map(([key, u]) => {
             const tags: string[] = [];
+            if (u.name) tags.push('Renamed');
             if (u.auto === false) tags.push('Excluded');
             if (u.auto === true && !s.autoNewUsers) tags.push('Included');
             if (u.muted) tags.push('Muted');

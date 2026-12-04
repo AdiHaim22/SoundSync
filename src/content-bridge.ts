@@ -30,7 +30,12 @@ async function forgetUsersIfNeeded(): Promise<void> {
   const { rememberUsers } = (await chrome.storage.local.get({ rememberUsers: DEFAULT_SETTINGS.rememberUsers })) as {
     rememberUsers: boolean;
   };
-  if (rememberUsers === false && window === window.top) await chrome.storage.local.set({ users: {} });
+  if (rememberUsers === false && window === window.top) {
+    const { users } = (await chrome.storage.local.get({ users: {} })) as { users: Record<string, { name?: string }> };
+    const names: Record<string, { name: string }> = {};
+    for (const [k, u] of Object.entries(users ?? {})) if (typeof u?.name === 'string') names[k] = { name: u.name };
+    await chrome.storage.local.set({ users: names });
+  }
 }
 
 // The MAIN script may load before or after us: push now, and again when it says hello.

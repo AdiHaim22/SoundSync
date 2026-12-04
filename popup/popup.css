@@ -1284,6 +1284,30 @@ input[type='range']:disabled {
   justify-content: flex-start;
 }
 
+.d-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 250px;
+  flex: none;
+}
+
+.d-name input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  outline: none;
+  unicode-bidi: plaintext;
+}
+
+.d-name input:focus {
+  border-color: var(--accent);
+}
+
 /* switches */
 input.switch {
   -webkit-appearance: none;
@@ -1867,7 +1891,8 @@ input.switch.sm:checked::after {
     align-items: center;
   }
 
-  .d-slider {
+  .d-slider,
+  .d-name {
     width: 100%;
   }
 
