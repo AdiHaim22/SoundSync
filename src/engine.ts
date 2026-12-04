@@ -59,14 +59,15 @@ export function participantKey(info: RemoteTrackInfo): string {
 const isDiscord = /(^|\.)discord\.com$/i.test(location.hostname);
 let lastNameLearn = 0;
 
+// Name priority: the name Discord shows > a manual label (__vb.name) > a fallback.
 function displayName(key: string): string {
-  const label = participantNames.get(key);
-  if (label) return label;
-  if (key.startsWith('track:')) return `Track ${shortId(key.slice(6))}`;
-  if (location.hostname.endsWith('discord.com')) {
+  if (isDiscord && !key.startsWith('track:')) {
     const n = discordDisplayName(key);
     if (n) return n;
   }
+  const label = participantNames.get(key);
+  if (label) return label;
+  if (key.startsWith('track:')) return `Track ${shortId(key.slice(6))}`;
   return `User …${key.slice(-4)}`;
 }
 
