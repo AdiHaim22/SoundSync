@@ -15,6 +15,17 @@ Output goes to `dist/`. Load it via `chrome://extensions` → Developer mode →
 **Load unpacked** → select the `dist` folder. After each rebuild, click the reload
 icon on the extension card and reload the Discord tab.
 
+## Normalizer (Phase 2)
+
+`src/normalizer.ts` is the pure, framework-free algorithm: per-participant
+speech-gated RMS (400 ms window), energy VAD with hysteresis and hangover,
+clamped dB-domain correction, attack/release smoothing, and a peak ceiling.
+No DOM or Web Audio dependency.
+
+```powershell
+npm test
+```
+
 ## Phase 1 probe
 
 `src/content-main.ts` runs in the page's MAIN world at `document_start` and:
