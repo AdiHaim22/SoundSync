@@ -59,16 +59,12 @@ export function participantKey(info: RemoteTrackInfo): string {
 const isDiscord = /(^|\.)discord\.com$/i.test(location.hostname);
 let lastNameLearn = 0;
 
-// Name priority: the name Discord shows > a custom name (popup or __vb.name) > a fallback.
-function serviceName(key: string): string | null {
-  return isDiscord && !key.startsWith('track:') ? discordDisplayName(key) : null;
-}
-
+// Name priority: the name Discord shows > a manual label (__vb.name) > a fallback.
 function displayName(key: string): string {
-  const n = serviceName(key);
-  if (n) return n;
-  const custom = settings.users[key]?.name;
-  if (custom) return custom;
+  if (isDiscord && !key.startsWith('track:')) {
+    const n = discordDisplayName(key);
+    if (n) return n;
+  }
   const label = participantNames.get(key);
   if (label) return label;
   if (key.startsWith('track:')) return `Track ${shortId(key.slice(6))}`;
@@ -203,7 +199,7 @@ function tick(): void {
     lastLevelLog = now;
     const line = [...views.values()]
       .filter((v) => v.inDb > -60)
-      .map((v) => `[${displayName(v.key)}] in ${v.inDb.toFixed(1)} gain ${normalizer.gainDb(v.key).toFixed(1)} dB`)
+      .map((v) => `[${settings.users[v.key]?.name ?? displayName(v.key)}] in ${v.inDb.toFixed(1)} gain ${normalizer.gainDb(v.key).toFixed(1)} dB`)
       .join('   ');
     if (line) log(`levels: ${line}`);
   }
@@ -252,7 +248,6 @@ export function snapshot(): Snapshot {
     participants.push({
       key,
       name: displayName(key),
-      serviceName: serviceName(key) !== null,
       inDb: v?.inDb ?? SILENCE_DB,
       outDb: v?.outDb ?? SILENCE_DB,
       speechDb: st?.speechDb ?? null,
