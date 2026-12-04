@@ -37,18 +37,26 @@ actually are, and adjusts each one toward a single target volume that you pick.
 - The only thing saved is your settings (target volume, per-user preferences) in `chrome.storage`.
 - It only runs on `discord.com`.
 
+Full policy: [PRIVACY.md](PRIVACY.md).
+
 ## Install
 
-### Option A: from a release ZIP (easiest)
+### Option A: Chrome Web Store (easiest)
+
+SoundSync is published as an **unlisted** extension: it does not show up in
+store search, but anyone with the link can install it in one click and get
+updates automatically. Ask for the link.
+
+### Option B: from a release ZIP
 
 1. Download the latest `soundsync-x.y.z.zip` from the [Releases](../../releases) page and unzip it.
 2. Open `chrome://extensions` and turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select the unzipped folder.
 4. Pin the SoundSync icon from the puzzle-piece menu.
 
-### Option B: build from source
+### Option C: build from source
 
-Requires [Node.js](https://nodejs.org/) 20+.
+Requires [Node.js](https://nodejs.org/) 22+.
 
 ```powershell
 git clone https://github.com/AdiHaim22/SoundSync.git
@@ -131,7 +139,12 @@ docs/                  feasibility findings and Discord test guide
 npm run watch      # rebuild on change
 npm test           # Vitest unit tests (normalizer, settings)
 npm run typecheck
+npm run package    # store build (no source maps) -> release/soundsync-<version>.zip
 ```
+
+- Releasing: bump `version` in both `manifest.json` and `package.json`, run `npm run package`,
+  then upload the ZIP. Store texts and permission justifications: [docs/store-listing.md](docs/store-listing.md).
+- Icon: `icons/icon.svg` is the source; `python scripts/make-icons.py` (needs Pillow) regenerates the PNGs.
 
 - `node tests/serve.mjs` serves local test pages without Discord:
   - `http://localhost:5179/tests/loopback.html`: two tones at -12 and -30 dBFS over a local RTCPeerConnection.

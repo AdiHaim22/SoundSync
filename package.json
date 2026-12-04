@@ -1,14 +1,15 @@
 {
   "name": "soundsync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Per-participant loudness normalization for browser voice calls (Phase 1 PoC)",
+  "description": "Per-participant loudness normalization for Discord web voice calls",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "package": "node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.9",

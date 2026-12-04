@@ -2,7 +2,9 @@ import * as esbuild from 'esbuild';
 import { copyFile, mkdir } from 'node:fs/promises';
 
 const watch = process.argv.includes('--watch');
-const outdir = 'dist';
+// --release: the store build (no source maps, separate folder so dist/ stays the dev build).
+const release = process.argv.includes('--release');
+const outdir = release ? 'release/soundsync' : 'dist';
 const STATIC = [
   ['manifest.json', 'manifest.json'],
   ['popup/popup.html', 'popup.html'],
@@ -36,7 +38,7 @@ const options = {
   bundle: true,
   format: 'iife',
   target: 'chrome111',
-  sourcemap: 'inline',
+  sourcemap: release ? false : 'inline',
   logLevel: 'warning',
   plugins: [copyStatic],
 };
