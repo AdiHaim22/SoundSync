@@ -1,9 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "VoiceBalance (PoC)",
-  "version": "0.1.0",
-  "description": "Phase 1 feasibility probe: inspects remote WebRTC audio tracks per participant. Nothing leaves the machine.",
+  "name": "VoiceBalance",
+  "version": "0.2.0",
+  "description": "Automatically balances the loudness of each person in a Discord voice call, on your side only. Audio never leaves your computer.",
   "minimum_chrome_version": "111",
+  "permissions": ["storage"],
+  "action": {
+    "default_title": "VoiceBalance",
+    "default_popup": "popup.html"
+  },
   "content_scripts": [
     {
       "matches": ["https://discord.com/*", "https://*.discord.com/*"],
@@ -11,6 +16,11 @@
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true
+    },
+    {
+      "matches": ["https://discord.com/*", "https://*.discord.com/*"],
+      "js": ["content-bridge.js"],
+      "run_at": "document_start"
     }
   ]
 }

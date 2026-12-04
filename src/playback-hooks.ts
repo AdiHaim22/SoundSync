@@ -47,8 +47,93 @@ function hookSrcObject(): void {
   });
 }
 
-/** Log when the page changes volume/muted on an element that plays a remote track. */
-function hookElementProp(prop: 'volume' | 'muted'): void {
+function remoteTrackIdsOf(el: HTMLMediaElement): string[] {
+  const src = el.srcObject;
+  if (!(src instanceof MediaStream)) return [];
+  return src
+    .getAudioTracks()
+    .map((t) => t.id)
+    .filter((id) => tracks.has(id));
+}
+
+// ---- Controlled volume -------------------------------------------------------
+// While VoiceBalance controls an element, the page still reads and writes its
+// own volume value (remembered in pageVolumes), but the element is actually kept
+// silent because we play the participant through our own Web Audio graph.
+// releaseControl() puts the page's value back, so disabling restores everything.
+
+const pageVolumes = new WeakMap<HTMLMediaElement, number>();
+const controlled = new WeakSet<HTMLMediaElement>();
+let nativeVolume: { get: () => number; set: (v: number) => void } | null = null;
+
+function nativeGetVolume(el: HTMLMediaElement): number {
+  return nativeVolume ? nativeVolume.get.call(el) : el.volume;
+}
+
+function nativeSetVolume(el: HTMLMediaElement, v: number): void {
+  if (nativeVolume) nativeVolume.set.call(el, v);
+  else el.volume = v;
+}
+
+/** The volume the page (e.g. Discord's per-user slider) wants for this element. */
+export function getPageVolume(el: HTMLMediaElement): number {
+  return pageVolumes.get(el) ?? nativeGetVolume(el);
+}
+
+export function isControlled(el: HTMLMediaElement): boolean {
+  return controlled.has(el);
+}
+
+export function takeControl(el: HTMLMediaElement): void {
+  if (controlled.has(el)) return;
+  if (!pageVolumes.has(el)) pageVolumes.set(el, nativeGetVolume(el));
+  controlled.add(el);
+  nativeSetVolume(el, 0);
+}
+
+export function releaseControl(el: HTMLMediaElement): void {
+  if (!controlled.has(el)) return;
+  controlled.delete(el);
+  nativeSetVolume(el, pageVolumes.get(el) ?? 1);
+}
+
+function hookVolume(): void {
+  const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
+  if (!desc?.set || !desc.get) {
+    warn('cannot hook HTMLMediaElement.volume');
+    return;
+  }
+  const { get, set } = desc;
+  nativeVolume = { get: get as () => number, set: set as (v: number) => void };
+  Object.defineProperty(HTMLMediaElement.prototype, 'volume', {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get() {
+      return controlled.has(this) ? (pageVolumes.get(this) ?? 1) : get.call(this);
+    },
+    set(value: number) {
+      if (ownElements.has(this)) {
+        set.call(this, value);
+        return;
+      }
+      const v = Number(value);
+      if (controlled.has(this)) {
+        // Mirror native validation so the page sees identical behavior.
+        if (!Number.isFinite(v)) throw new TypeError("Failed to set the 'volume' property: The provided double value is non-finite.");
+        if (v < 0 || v > 1) throw new DOMException(`The volume provided (${v}) is outside the range [0, 1].`, 'IndexSizeError');
+        pageVolumes.set(this, v);
+      } else {
+        set.call(this, value);
+        pageVolumes.set(this, get.call(this) as number);
+      }
+      const remote = remoteTrackIdsOf(this);
+      if (remote.length) log(`page set volume=${v} on element playing ${remote.map(shortId).join(',')}`);
+    },
+  });
+}
+
+/** Log when the page changes muted on an element that plays a remote track. */
+function hookElementProp(prop: 'muted'): void {
   const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, prop);
   if (!desc?.set || !desc.get) return;
   const { get, set } = desc;
@@ -63,12 +148,8 @@ function hookElementProp(prop: 'volume' | 'muted'): void {
       set.call(this, value);
       try {
         if (ownElements.has(this) || before === value) return;
-        const src = this.srcObject;
-        if (!(src instanceof MediaStream)) return;
-        const remote = src.getAudioTracks().filter((t) => tracks.has(t.id));
-        if (remote.length) {
-          log(`page set ${prop}=${String(value)} on element playing ${remote.map((t) => shortId(t.id)).join(',')}`);
-        }
+        const remote = remoteTrackIdsOf(this);
+        if (remote.length) log(`page set ${prop}=${String(value)} on element playing ${remote.map(shortId).join(',')}`);
       } catch {
         /* ignore */
       }
@@ -98,7 +179,7 @@ function hookAudioContext(): void {
 
 export function installPlaybackHooks(): void {
   hookSrcObject();
-  hookElementProp('volume');
+  hookVolume();
   hookElementProp('muted');
   hookAudioContext();
 }

@@ -3,6 +3,7 @@
 // `instanceof RTCPeerConnection` and all native behavior are preserved.
 
 import { monitorTrack, unmonitorTrack } from './audio-monitor';
+import { onTrackRemoved, startEngine } from './engine';
 import { log, shortId, warn } from './log';
 import { startStatsPolling } from './stats';
 import { peerConnections, tracks, type RemoteTrackInfo } from './state';
@@ -18,6 +19,7 @@ function describeConfig(config?: RTCConfiguration): Record<string, unknown> {
 
 function forgetTrack(trackId: string, reason: string): void {
   if (!tracks.has(trackId)) return;
+  onTrackRemoved(trackId);
   tracks.delete(trackId);
   unmonitorTrack(trackId);
   log(`remote audio track ${shortId(trackId)} removed (${reason})`);
@@ -58,7 +60,8 @@ function onTrack(pcId: number, pc: RTCPeerConnection, ev: RTCTrackEvent): void {
   track.addEventListener('ended', () => forgetTrack(track.id, 'track ended'));
   for (const s of streams) {
     s.addEventListener('removetrack', (e) => {
-      if (e.track.id === track.id) log(`track ${shortId(track.id)} removed from stream ${shortId(s.id)}`);
+      // Discord removes a participant's track from its stream when they leave.
+      if (e.track.id === track.id) forgetTrack(track.id, `removed from stream ${shortId(s.id)}`);
     });
   }
 
@@ -76,6 +79,7 @@ function onCreated(pc: RTCPeerConnection, config?: RTCConfiguration): number {
   pc.addEventListener('track', (ev) => onTrack(id, pc, ev as RTCTrackEvent));
   pc.addEventListener('connectionstatechange', () => log(`PC#${id} connectionState=${pc.connectionState}`));
   startStatsPolling();
+  startEngine();
   return id;
 }
 

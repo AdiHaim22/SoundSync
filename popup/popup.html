@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>VoiceBalance</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <h1>VoiceBalance</h1>
+    </div>
+    <label class="switch" title="Turn normalization on or off">
+      <input type="checkbox" id="enabled">
+      <span class="track"><span class="thumb"></span></span>
+    </label>
+  </header>
+
+  <p id="status" class="status">Connecting…</p>
+
+  <section class="target">
+    <div class="row">
+      <label for="target">Target loudness</label>
+      <output id="targetValue" for="target">-24 dB</output>
+    </div>
+    <input type="range" id="target" min="-40" max="-12" step="1">
+    <div class="scale"><span>Quieter</span><span>Louder</span></div>
+  </section>
+
+  <section>
+    <div class="row list-head">
+      <h2>Participants</h2>
+      <span class="legend"><i class="dot in"></i>in <i class="dot out"></i>out</span>
+    </div>
+    <ul id="participants"></ul>
+    <p id="empty" class="empty" hidden>No one in the call yet.</p>
+  </section>
+
+  <footer>
+    <button id="reset" type="button">Reset</button>
+    <span class="hint">Audio is processed locally. Nothing is recorded.</span>
+  </footer>
+
+  <template id="rowTpl">
+    <li class="participant">
+      <div class="row">
+        <span class="speaking" title="Speaking"></span>
+        <span class="name"></span>
+        <span class="gain"></span>
+        <label class="mini-switch" title="Normalize this participant">
+          <input type="checkbox" class="include">
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="meter in"><span></span></div>
+      <div class="meter out"><span></span></div>
+    </li>
+  </template>
+
+  <script src="popup.js"></script>
+</body>
+</html>

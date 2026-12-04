@@ -1,8 +1,21 @@
 # VoiceBalance
 
-Chrome (MV3) extension that will normalize the loudness of each participant in a
-voice call, on the listener's side only. **Current state: Phase 1 feasibility probe**
-for Discord web. Nothing is recorded, stored, or sent anywhere.
+Chrome (MV3) extension that normalizes the loudness of each participant in a
+voice call, on the listener's side only. **Current state: Phase 3, working on
+Discord web** (popup with on/off, target level, per-participant meters and
+exclusions). Nothing is recorded, stored, or sent anywhere.
+
+## How it works (Discord)
+
+- `src/content-main.ts` (MAIN world, `document_start`) hooks `RTCPeerConnection`,
+  measures each remote track with an `AnalyserNode`, and runs `src/normalizer.ts`
+  per participant (`src/engine.ts`).
+- While enabled, each participant is played through our `GainNode` → safety
+  limiter → speakers, and Discord's own `<audio>` element is kept silent. Discord
+  still reads and writes its own volume value (hooked), and its mute, deafen and
+  output device are mirrored. Disabling or excluding restores Discord's value exactly.
+- `src/content-bridge.ts` (isolated world) syncs settings from `chrome.storage`
+  and relays popup requests. `popup/` is plain HTML/CSS/TS.
 
 ## Build
 
@@ -26,7 +39,7 @@ No DOM or Web Audio dependency.
 npm test
 ```
 
-## Phase 1 probe
+## Debug console (`window.__vb`)
 
 `src/content-main.ts` runs in the page's MAIN world at `document_start` and:
 
@@ -35,7 +48,10 @@ npm test
 - on Discord, passively reads the voice gateway "Speaking" events to map SSRC → user id;
 - measures a 400 ms rolling RMS (dBFS) per track with an `AnalyserNode`;
 - logs how the page plays remote audio (`<audio>` element vs. Web Audio);
-- exposes `window.__vb` for manual gain experiments. Type `__vb.help()` in the console.
+- exposes `window.__vb` for debugging (`__vb.state()`, `__vb.levels()`, `__vb.name()`). Type `__vb.help()`.
 
-Local sanity test without Discord: `node tests/serve.mjs`, open
-`http://localhost:5179/tests/loopback.html`, click Start. Expected levels: -12 and -30 dBFS.
+Local tests without Discord (`node tests/serve.mjs`):
+- `http://localhost:5179/tests/loopback.html`: two tones at -12 and -30 dBFS over a local RTCPeerConnection.
+- `http://localhost:5179/tests/popup-preview.html`: the popup with simulated participants.
+
+Testing on Discord: see `docs/discord-test-guide.md`.

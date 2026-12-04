@@ -46,6 +46,46 @@ function onVoiceMessage(ev: MessageEvent): void {
   }
 }
 
+// Best-effort display names from the DOM: Discord shows avatars whose URL contains
+// the user id (cdn.discordapp.com/avatars/<id>/...). We look for that avatar and
+// read a short text label next to it. Users with a default avatar have no id in
+// the URL, so callers must fall back to manual labels or the id.
+const nameCache = new Map<string, { name: string | null; at: number }>();
+const NAME_TTL_MS = 10_000;
+
+function textNear(start: Element): string | null {
+  let el: Element | null = start;
+  for (let depth = 0; el && depth < 6; depth++, el = el.parentElement) {
+    const labelled = el.getAttribute('aria-label');
+    if (labelled && labelled.length <= 40 && !/avatar/i.test(labelled)) return labelled.trim();
+    const candidates = el.querySelectorAll('[class*="username"], [class*="name"]');
+    for (const c of candidates) {
+      const t = c.textContent?.trim();
+      if (t && t.length > 0 && t.length <= 40) return t;
+    }
+  }
+  return null;
+}
+
+export function discordDisplayName(userId: string): string | null {
+  const cached = nameCache.get(userId);
+  const now = Date.now();
+  if (cached && now - cached.at < NAME_TTL_MS) return cached.name;
+  let name: string | null = null;
+  try {
+    const needle = `/avatars/${userId}/`;
+    const hits = document.querySelectorAll(`img[src*="${needle}"], [style*="${needle}"]`);
+    for (const h of hits) {
+      name = textNear(h);
+      if (name) break;
+    }
+  } catch {
+    name = null;
+  }
+  nameCache.set(userId, { name, at: now });
+  return name;
+}
+
 export function installDiscordHooks(): void {
   const NativeWebSocket = window.WebSocket;
   if (!NativeWebSocket) return;

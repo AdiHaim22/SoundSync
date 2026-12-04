@@ -3,6 +3,11 @@ import { copyFile, mkdir } from 'node:fs/promises';
 
 const watch = process.argv.includes('--watch');
 const outdir = 'dist';
+const STATIC = [
+  ['manifest.json', 'manifest.json'],
+  ['popup/popup.html', 'popup.html'],
+  ['popup/popup.css', 'popup.css'],
+];
 
 const copyStatic = {
   name: 'copy-static',
@@ -10,14 +15,18 @@ const copyStatic = {
     build.onEnd(async (result) => {
       if (result.errors.length) return;
       await mkdir(outdir, { recursive: true });
-      await copyFile('manifest.json', `${outdir}/manifest.json`);
+      for (const [from, to] of STATIC) await copyFile(from, `${outdir}/${to}`);
       console.log(`[build] ${new Date().toLocaleTimeString()} ok -> ${outdir}/`);
     });
   },
 };
 
 const options = {
-  entryPoints: { 'content-main': 'src/content-main.ts' },
+  entryPoints: {
+    'content-main': 'src/content-main.ts',
+    'content-bridge': 'src/content-bridge.ts',
+    popup: 'popup/popup.ts',
+  },
   outdir,
   bundle: true,
   format: 'iife',

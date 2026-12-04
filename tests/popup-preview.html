@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Popup preview</title>
+  <link rel="stylesheet" href="../popup/popup.css">
+</head>
+<body>
+  <!-- Dev-only preview of the popup with a fake chrome.* API and simulated participants.
+       Serve with `node tests/serve.mjs` after `npm run build`. -->
+  <script>
+    const store = {};
+    const t0 = performance.now();
+    const people = [
+      { key: '1', name: 'Bar', base: -26, g: 2.4 },
+      { key: '2', name: 'Lior', base: -36, g: 11.8 },
+      { key: '3', name: 'Paz', base: -31, g: 7.1 },
+      { key: '4', name: 'Shahar', base: -18, g: -6.0 },
+    ];
+    window.chrome = {
+      storage: { local: {
+        get: async (d) => ({ ...d, ...store }),
+        set: async (v) => Object.assign(store, v),
+      } },
+      tabs: {
+        query: async () => [{ id: 1 }],
+        sendMessage: async () => {
+          const t = (performance.now() - t0) / 1000;
+          return {
+            service: 'discord.com', settingsLoaded: true, enabled: store.enabled ?? true,
+            targetDb: store.targetDb ?? -24, audioState: 'running',
+            participants: people.map((p, i) => {
+              const talk = Math.sin(t * 0.8 + i * 1.7) > 0.1;
+              const inDb = talk ? p.base + 4 * Math.sin(t * 9 + i) : -80;
+              const excluded = (store.excluded ?? []).includes(p.key);
+              return { key: p.key, name: p.name, inDb, outDb: excluded ? inDb : inDb + p.g,
+                speechDb: p.base, gainDb: p.g, speaking: talk, excluded,
+                controlled: !excluded && (store.enabled ?? true), pageMuted: false };
+            }),
+          };
+        },
+      },
+    };
+    fetch('../popup/popup.html').then((r) => r.text()).then((html) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      document.body.insertAdjacentHTML('beforeend', doc.body.innerHTML.replace(/<script[^>]*><\/script>/, ''));
+      const s = document.createElement('script');
+      s.src = '../dist/popup.js';
+      document.body.appendChild(s);
+    });
+  </script>
+</body>
+</html>

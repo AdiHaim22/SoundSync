@@ -1,0 +1,329 @@
+:root {
+  --bg: #ffffff;
+  --panel: #f2f3f5;
+  --text: #1e1f22;
+  --muted: #5c5f66;
+  --line: #e1e2e5;
+  --accent: #6d4aff;
+  --in: #9aa0a8;
+  --out: #6d4aff;
+  --ok: #23a55a;
+  --warn: #c27c0e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1f22;
+    --panel: #2b2d31;
+    --text: #f2f3f5;
+    --muted: #a3a6aa;
+    --line: #3a3c41;
+    --accent: #8f74ff;
+    --in: #6d7178;
+    --out: #8f74ff;
+    --ok: #3ccf7a;
+    --warn: #f0b232;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 340px;
+  padding: 14px 16px 12px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 system-ui, 'Segoe UI', sans-serif;
+}
+
+h1,
+h2 {
+  margin: 0;
+  font-weight: 600;
+}
+
+h1 {
+  font-size: 15px;
+}
+
+h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+header,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+header {
+  justify-content: space-between;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.logo {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--accent) 0 20%, transparent 20% 40%, var(--accent) 40% 60%, transparent 60% 80%, var(--accent) 80%);
+  mask: linear-gradient(#000 0 0) center / 100% 60% no-repeat;
+}
+
+.status {
+  margin: 8px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.status.ok {
+  color: var(--ok);
+}
+
+.status.warn {
+  color: var(--warn);
+}
+
+section {
+  margin-bottom: 12px;
+}
+
+.target {
+  padding: 10px 12px;
+  background: var(--panel);
+  border-radius: 8px;
+}
+
+.target .row {
+  justify-content: space-between;
+}
+
+output {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+input[type='range'] {
+  width: 100%;
+  margin: 8px 0 2px;
+  accent-color: var(--accent);
+}
+
+.scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.list-head {
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.legend {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin: 0 3px 0 8px;
+  vertical-align: -1px;
+}
+
+.dot.in {
+  background: var(--in);
+}
+
+.dot.out {
+  background: var(--out);
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.participant {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.participant.excluded .name,
+.participant.excluded .gain {
+  color: var(--muted);
+}
+
+.participant .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.gain {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  min-width: 56px;
+  text-align: right;
+}
+
+.speaking {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line);
+  flex: none;
+}
+
+.participant.is-speaking .speaking {
+  background: var(--ok);
+}
+
+.meter {
+  height: 4px;
+  margin-top: 5px;
+  margin-left: 16px;
+  background: var(--panel);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  transition: width 80ms linear;
+}
+
+.meter.in span {
+  background: var(--in);
+}
+
+.meter.out span {
+  background: var(--out);
+}
+
+.empty {
+  color: var(--muted);
+  margin: 6px 0;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+button {
+  font: inherit;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+/* Switches */
+.switch,
+.mini-switch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  cursor: pointer;
+}
+
+.switch input,
+.mini-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.switch .track,
+.mini-switch .track {
+  display: block;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background 120ms;
+}
+
+.switch .track {
+  width: 36px;
+  height: 20px;
+}
+
+.mini-switch .track {
+  width: 26px;
+  height: 14px;
+}
+
+.thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 120ms;
+}
+
+.switch .thumb {
+  width: 16px;
+  height: 16px;
+}
+
+.mini-switch .thumb {
+  width: 10px;
+  height: 10px;
+}
+
+input:checked + .track {
+  background: var(--accent);
+}
+
+.switch input:checked + .track .thumb {
+  transform: translateX(16px);
+}
+
+.mini-switch input:checked + .track .thumb {
+  transform: translateX(12px);
+}
+
+input:focus-visible + .track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
