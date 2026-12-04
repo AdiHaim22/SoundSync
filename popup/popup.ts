@@ -120,7 +120,11 @@ class App implements AppContext {
         return app.settings;
       },
       update: (patch) => this.update(patch),
-      nameOf: (key) => this.settings.users[key]?.name ?? this.items.get(key)?.p.name ?? `User …${key.slice(-4)}`,
+      nameOf: (key) => {
+        const p = this.items.get(key)?.p;
+        if (p?.serviceName) return p.name;
+        return this.settings.users[key]?.name ?? p?.name ?? `User …${key.slice(-4)}`;
+      },
       clearUser: (key) => this.replaceUser(key, null),
       clearAllUsers: () => this.update({ users: {} }),
       close: () => this.closeSettings(),

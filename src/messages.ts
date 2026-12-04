@@ -132,6 +132,8 @@ export interface ParticipantSnapshot {
   /** Stable key: service user id when known, else "track:<id>". */
   key: string;
   name: string;
+  /** True when `name` is the service's own display name (it wins over custom names). */
+  serviceName?: boolean;
   /** Fast input meter (dBFS). */
   inDb: number;
   /** Fast output meter (dBFS): input + applied gain, or input when not controlled. */

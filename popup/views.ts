@@ -95,7 +95,7 @@ export class UserItem {
   /** Re-derive status after a settings change (no new data). */
   recompute(): void {
     const custom = this.ctx.settings.users[this.p.key]?.name;
-    const name = custom ?? this.autoName;
+    const name = this.p.serviceName ? this.autoName : (custom ?? this.autoName);
     if (this.p.name !== name) this.p = { ...this.p, name };
     this.eff = effectiveUser(this.ctx.settings, this.p.key);
     this.d = derive(this.p, this.eff, this.ctx.settings);
@@ -480,7 +480,14 @@ export class Detail {
     if (idle(inputs.name) && inputs.name.value !== p.name) inputs.name.value = p.name;
     inputs.name.placeholder = this.item.autoName;
     r.nameReset.hidden = !customName;
-    setText(r.nameHint, customName ? `Discord name: ${this.item.autoName}` : 'Only shown to you');
+    setText(
+      r.nameHint,
+      customName && p.serviceName
+        ? `Discord's name "${this.item.autoName}" is shown; yours is used when Discord shows none`
+        : customName
+          ? `Discord name: ${this.item.autoName}`
+          : 'Only shown to you',
+    );
     if (idle(inputs.auto)) inputs.auto.checked = eff.auto;
     if (idle(inputs.trim)) inputs.trim.value = String(eff.trimDb);
     setText(r.trimVal, fmtDb(eff.trimDb));
