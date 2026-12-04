@@ -231,6 +231,7 @@ export class ParticipantNormalizer {
 export class Normalizer {
   private config: NormalizerConfig;
   private participants = new Map<string, ParticipantNormalizer>();
+  private overrides = new Map<string, Partial<NormalizerConfig>>();
 
   constructor(config: Partial<NormalizerConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -246,14 +247,37 @@ export class Normalizer {
     const next = { ...this.config, ...patch };
     validate(next);
     this.config = next;
-    for (const p of this.participants.values()) p.setConfig(patch);
+    for (const [id, p] of this.participants) p.setConfig({ ...next, ...this.overrides.get(id) });
+  }
+
+  /**
+   * Per-participant settings on top of the shared configuration (e.g. an
+   * individual target or correction limits). Pass null to clear. State is kept.
+   */
+  setOverrides(id: string, patch: Partial<NormalizerConfig> | null): void {
+    const prev = this.overrides.get(id);
+    const same =
+      (!patch && !prev) ||
+      (!!patch && !!prev && Object.keys(patch).length === Object.keys(prev).length &&
+        (Object.keys(patch) as (keyof NormalizerConfig)[]).every((k) => patch[k] === prev[k]));
+    if (same) return;
+    const merged = { ...this.config, ...patch };
+    validate(merged);
+    if (patch) this.overrides.set(id, { ...patch });
+    else this.overrides.delete(id);
+    this.participants.get(id)?.setConfig(merged);
+  }
+
+  /** Effective configuration for one participant. */
+  configFor(id: string): Readonly<NormalizerConfig> {
+    return { ...this.config, ...this.overrides.get(id) };
   }
 
   /** Register a participant (join). Idempotent. */
   add(id: string): ParticipantNormalizer {
     let p = this.participants.get(id);
     if (!p) {
-      p = new ParticipantNormalizer(this.config);
+      p = new ParticipantNormalizer({ ...this.config, ...this.overrides.get(id) });
       this.participants.set(id, p);
     }
     return p;
@@ -261,6 +285,7 @@ export class Normalizer {
 
   /** Forget a participant (leave). A later add() starts from unity gain again. */
   remove(id: string): boolean {
+    this.overrides.delete(id);
     return this.participants.delete(id);
   }
 

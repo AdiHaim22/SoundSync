@@ -32,7 +32,7 @@ function onBridgeMessage(ev: MessageEvent): void {
       post({ source: FROM_MAIN, type: 'reply', id: msg.id, payload: snapshot() });
       break;
     case 'reset':
-      resetLearning();
+      resetLearning(msg.key);
       post({ source: FROM_MAIN, type: 'reply', id: msg.id, payload: snapshot() });
       break;
   }

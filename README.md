@@ -2,8 +2,10 @@
 
 Chrome (MV3) extension that normalizes the loudness of each participant in a
 voice call, on the listener's side only. **Current state: Phase 3, working on
-Discord web** (popup with on/off, target level, per-participant meters and
-exclusions). Nothing is recorded, stored, or sent anywhere.
+Discord web**. The popup ("SoundSync" dashboard) has a target volume, live
+in/out meters, three views (compact list, cards, mixer), per-user settings
+(lock/exclude, mute, manual volume, own target, limits) and an audio settings
+sheet with presets. Nothing is recorded, stored, or sent anywhere.
 
 ## How it works (Discord)
 
@@ -15,7 +17,11 @@ exclusions). Nothing is recorded, stored, or sent anywhere.
   still reads and writes its own volume value (hooked), and its mute, deafen and
   output device are mirrored. Disabling or excluding restores Discord's value exactly.
 - `src/content-bridge.ts` (isolated world) syncs settings from `chrome.storage`
-  and relays popup requests. `popup/` is plain HTML/CSS/TS.
+  and relays popup requests. `popup/` is plain HTML/CSS/TS (no framework):
+  `levels.ts` (pure status logic and the 0-100% scale: 70% = -24 dBFS, 0.4 dB per %),
+  `views.ts` (rows/cards/strips/detail), `settings-panel.ts`, `source.ts` (real data),
+  and `sim.ts`: a clearly labelled **simulation layer** for previewing without a call.
+  It runs the real normalizer on synthetic levels and never writes real settings.
 
 ## Build
 
@@ -52,6 +58,7 @@ npm test
 
 Local tests without Discord (`node tests/serve.mjs`):
 - `http://localhost:5179/tests/loopback.html`: two tones at -12 and -30 dBFS over a local RTCPeerConnection.
-- `http://localhost:5179/tests/popup-preview.html`: the popup with simulated participants.
+- `http://localhost:5179/tests/popup-preview.html`: the popup with simulated participants
+  (in the extension: open the popup on a non-Discord tab and click "Preview with simulated data").
 
 Testing on Discord: see `docs/discord-test-guide.md`.

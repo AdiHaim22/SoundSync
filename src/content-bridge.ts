@@ -21,12 +21,20 @@ function post(msg: BridgeToMain): void {
 }
 
 async function pushSettings(): Promise<void> {
-  const stored = (await chrome.storage.local.get(DEFAULT_SETTINGS)) as Partial<Settings>;
+  const stored = (await chrome.storage.local.get(null)) as Partial<Settings>;
   post({ source: FROM_BRIDGE, type: 'settings', settings: sanitizeSettings(stored) });
 }
 
+// "Remember individual user settings" off: per-user settings last until Discord reloads.
+async function forgetUsersIfNeeded(): Promise<void> {
+  const { rememberUsers } = (await chrome.storage.local.get({ rememberUsers: DEFAULT_SETTINGS.rememberUsers })) as {
+    rememberUsers: boolean;
+  };
+  if (rememberUsers === false && window === window.top) await chrome.storage.local.set({ users: {} });
+}
+
 // The MAIN script may load before or after us: push now, and again when it says hello.
-void pushSettings();
+void forgetUsersIfNeeded().then(pushSettings);
 window.addEventListener('message', (ev: MessageEvent) => {
   if (ev.source !== window) return;
   const msg = ev.data as MainToBridge | undefined;
@@ -53,6 +61,7 @@ chrome.runtime.onMessage.addListener((req: PopupRequest, _sender, sendResponse) 
     sendResponse(null);
   }, REPLY_TIMEOUT_MS);
   window.addEventListener('message', onReply);
-  post({ source: FROM_BRIDGE, type: req.type === 'vb:getState' ? 'getState' : 'reset', id });
+  if (req.type === 'vb:getState') post({ source: FROM_BRIDGE, type: 'getState', id });
+  else post({ source: FROM_BRIDGE, type: 'reset', id, key: req.key });
   return true; // async response
 });

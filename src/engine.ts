@@ -12,8 +12,17 @@
 
 import { getAudioContext, hasAudioContext, monitors } from './audio-monitor';
 import { log, shortId } from './log';
-import { DEFAULT_SETTINGS, type ParticipantSnapshot, type Settings, type Snapshot } from './messages';
-import { Normalizer, blockStats, dbToLinear, toDb } from './normalizer';
+import {
+  DEFAULT_SETTINGS,
+  appliedGainDb,
+  effectiveUser,
+  needsControl,
+  type ParticipantSnapshot,
+  type Settings,
+  type Snapshot,
+} from './messages';
+import { Normalizer, blockStats, dbToLinear, peakToDb, toDb } from './normalizer';
+import { normalizerConfig, userOverrides } from './tuning';
 import { getPageVolume, isControlled, releaseControl, takeControl } from './playback-hooks';
 import { discordDisplayName } from './services/discord';
 import { elementsByTrackId, participantFor, participantNames, tracks, type RemoteTrackInfo } from './state';
@@ -26,7 +35,7 @@ const SILENCE_DB = -120;
 
 let settings: Settings = { ...DEFAULT_SETTINGS, enabled: false };
 let settingsLoaded = false;
-const normalizer = new Normalizer({ targetDb: DEFAULT_SETTINGS.targetDb });
+const normalizer = new Normalizer(normalizerConfig(DEFAULT_SETTINGS));
 let limiter: DynamicsCompressorNode | null = null;
 let currentSinkId = '';
 let tickTimer: number | undefined;
@@ -38,6 +47,7 @@ interface TrackView {
   key: string;
   inDb: number;
   outDb: number;
+  peakDb: number;
   pageMuted: boolean;
 }
 const views = new Map<string, TrackView>();
@@ -61,13 +71,18 @@ function ensureLimiter(ac: AudioContext): DynamicsCompressorNode {
   if (limiter) return limiter;
   // Safety limiter on the summed output of everything we play.
   limiter = ac.createDynamicsCompressor();
-  limiter.threshold.value = -3;
+  configureLimiter(limiter);
   limiter.knee.value = 0;
-  limiter.ratio.value = 20;
   limiter.attack.value = 0.002;
   limiter.release.value = 0.1;
   limiter.connect(ac.destination);
   return limiter;
+}
+
+/** Clip protection on: brick-wall-ish limiter at -3 dBFS. Off: transparent (ratio 1). */
+function configureLimiter(l: DynamicsCompressorNode): void {
+  l.threshold.value = settings.clipProtection ? -3 : 0;
+  l.ratio.value = settings.clipProtection ? 20 : 1;
 }
 
 function syncOutputDevice(ac: AudioContext, el: HTMLMediaElement): void {
@@ -126,22 +141,24 @@ function tick(): void {
     const m = monitors.get(id);
     if (!m) continue;
     const key = participantKey(info);
+    const eff = effectiveUser(settings, key);
 
-    // 1. Measure and update the normalizer.
+    // 1. Measure and update the normalizer (also for locked users, so the popup can show their level).
+    normalizer.setOverrides(key, userOverrides(settings, eff));
     m.analyser.getFloatTimeDomainData(m.buf);
     const stats = blockStats(m.buf);
     stats.frames = Math.round((dtMs / 1000) * ac.sampleRate);
-    const gainDb = normalizer.processStats(key, stats);
+    const autoGainDb = normalizer.processStats(key, stats);
+    const gainDb = appliedGainDb(eff, autoGainDb); // -Infinity when muted by us
 
     // 2. Decide who plays this track.
     const els = [...(elementsByTrackId.get(id) ?? [])];
     const silent = els.length > 0 && pageWantsSilence(els);
-    const shouldControl =
-      settingsLoaded && settings.enabled && running && els.length > 0 && !settings.excluded.includes(key);
+    const shouldControl = settingsLoaded && settings.enabled && running && els.length > 0 && needsControl(eff);
 
     if (shouldControl) {
       syncOutputDevice(ac, els[0]);
-      const target = silent ? 0 : dbToLinear(gainDb);
+      const target = silent || !Number.isFinite(gainDb) ? 0 : dbToLinear(gainDb);
       if (!m.routed) {
         route(id);
         m.gain.gain.value = target; // start at the right level: no dip or fade on hand-over
@@ -154,12 +171,15 @@ function tick(): void {
 
     // 3. Meters for the popup.
     const blockDb = toDb(stats.meanSquare);
-    const v = views.get(id) ?? { key, inDb: SILENCE_DB, outDb: SILENCE_DB, pageMuted: false };
+    const v = views.get(id) ?? { key, inDb: SILENCE_DB, outDb: SILENCE_DB, peakDb: SILENCE_DB, pageMuted: false };
     const decay = (METER_DECAY_DB_PER_S * dtMs) / 1000;
     v.key = key;
     v.inDb = Math.max(blockDb, v.inDb - decay);
-    const applied = m.routed ? (silent ? SILENCE_DB : blockDb + gainDb) : silent ? SILENCE_DB : blockDb;
+    const outGain = m.routed ? (silent ? -Infinity : gainDb) : silent ? -Infinity : 0;
+    const applied = Number.isFinite(outGain) ? blockDb + outGain : SILENCE_DB;
+    const peak = Number.isFinite(outGain) ? peakToDb(stats.peak) + outGain : SILENCE_DB;
     v.outDb = Math.max(applied, v.outDb - decay);
+    v.peakDb = Math.max(peak, v.peakDb - decay);
     v.pageMuted = silent;
     views.set(id, v);
   }
@@ -183,12 +203,18 @@ export function applySettings(next: Settings): void {
   const changed = first || next.enabled !== settings.enabled || next.targetDb !== settings.targetDb;
   settings = next;
   settingsLoaded = true;
-  normalizer.setConfig({ targetDb: next.targetDb });
-  if (changed) log(`settings: ${next.enabled ? 'ON' : 'OFF'}, target ${next.targetDb} dBFS, excluded ${next.excluded.length}`);
+  normalizer.setConfig(normalizerConfig(next));
+  if (limiter) configureLimiter(limiter);
+  if (changed) log(`settings: ${next.enabled ? 'ON' : 'OFF'}, target ${next.targetDb} dBFS`);
 }
 
-/** Forget what was learned about every participant (gains restart from 0 dB). */
-export function resetLearning(): void {
+/** Forget what was learned (gains restart from 0 dB): one participant, or everyone. */
+export function resetLearning(key?: string): void {
+  if (key !== undefined) {
+    normalizer.remove(key);
+    log(`reset: ${displayName(key)} restarts from 0 dB`);
+    return;
+  }
   for (const k of normalizer.ids()) normalizer.remove(k);
   log('reset: all participants restart from 0 dB');
 }
@@ -214,9 +240,11 @@ export function snapshot(): Snapshot {
       inDb: v?.inDb ?? SILENCE_DB,
       outDb: v?.outDb ?? SILENCE_DB,
       speechDb: st?.speechDb ?? null,
+      peakDb: v?.peakDb ?? SILENCE_DB,
       gainDb: st?.gainDb ?? 0,
+      targetGainDb: st?.targetGainDb ?? 0,
       speaking: st?.active ?? false,
-      excluded: settings.excluded.includes(key),
+      excluded: !effectiveUser(settings, key).auto,
       controlled: m?.routed ?? false,
       pageMuted: v?.pageMuted ?? false,
     });
@@ -228,6 +256,7 @@ export function snapshot(): Snapshot {
     enabled: settings.enabled,
     targetDb: settings.targetDb,
     audioState: hasAudioContext() ? getAudioContext().state : 'none',
+    limiterDb: limiter && settings.clipProtection ? limiter.reduction : 0,
     participants,
   };
 }

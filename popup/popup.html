@@ -1,63 +1,114 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="rtl">
 <head>
   <meta charset="utf-8">
-  <title>VoiceBalance</title>
+  <meta name="viewport" content="width=device-width">
+  <title>SoundSync</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
-      <h1>VoiceBalance</h1>
-    </div>
-    <label class="switch" title="Turn normalization on or off">
-      <input type="checkbox" id="enabled">
-      <span class="track"><span class="thumb"></span></span>
-    </label>
-  </header>
-
-  <p id="status" class="status">Connecting…</p>
-
-  <section class="target">
-    <div class="row">
-      <label for="target">Target loudness</label>
-      <output id="targetValue" for="target">-24 dB</output>
-    </div>
-    <input type="range" id="target" min="-40" max="-12" step="1">
-    <div class="scale"><span>Quieter</span><span>Louder</span></div>
-  </section>
-
-  <section>
-    <div class="row list-head">
-      <h2>Participants</h2>
-      <span class="legend"><i class="dot in"></i>in <i class="dot out"></i>out</span>
-    </div>
-    <ul id="participants"></ul>
-    <p id="empty" class="empty" hidden>No one in the call yet.</p>
-  </section>
-
-  <footer>
-    <button id="reset" type="button">Reset</button>
-    <span class="hint">Audio is processed locally. Nothing is recorded.</span>
-  </footer>
-
-  <template id="rowTpl">
-    <li class="participant">
-      <div class="row">
-        <span class="speaking" title="Speaking"></span>
-        <span class="name"></span>
-        <span class="gain"></span>
-        <label class="mini-switch" title="Normalize this participant">
-          <input type="checkbox" class="include">
-          <span class="track"><span class="thumb"></span></span>
-        </label>
+  <div class="app" id="app">
+    <header class="top">
+      <div class="brand">
+        <span class="logo" id="logo"></span>
+        <span class="brand-text"><b>SoundSync</b><small>Intelligent Voice Equalizer</small></span>
       </div>
-      <div class="meter in"><span></span></div>
-      <div class="meter out"><span></span></div>
-    </li>
-  </template>
+      <div class="top-actions">
+        <button type="button" class="icon-btn" id="settingsBtn" aria-haspopup="dialog"></button>
+        <button type="button" class="icon-btn" id="compactBtn" aria-pressed="false"></button>
+        <span class="pill" id="statusPill" role="status"><i class="dot"></i><span></span></span>
+      </div>
+    </header>
 
+    <div class="sim-banner" id="simBanner" hidden>
+      <span class="sim-text"></span>
+      <label class="sim-count">Users
+        <select id="simCount">
+          <option value="6">6</option>
+          <option value="20">20</option>
+          <option value="50">50</option>
+          <option value="120">120</option>
+        </select>
+      </label>
+      <button type="button" class="btn ghost sm" id="simExit">Exit preview</button>
+    </div>
+
+    <main class="scroller" id="scroller">
+      <section class="global" id="global" aria-label="Global audio control">
+        <div class="g-top">
+          <div class="g-target">
+            <span class="g-label" id="targetLabel">Target volume</span>
+            <output class="g-value num" id="targetValue" for="target">70%</output>
+          </div>
+          <div class="g-buttons">
+            <button type="button" class="auto-btn" id="autoBtn" aria-pressed="true"></button>
+            <button type="button" class="icon-btn" id="resetBtn"></button>
+          </div>
+        </div>
+        <div class="g-slider" dir="ltr">
+          <input type="range" id="target" min="10" max="100" step="1" aria-labelledby="targetLabel">
+          <div class="g-scale" aria-hidden="true"><span style="--at:0%">10</span><span style="--at:44.44%">50</span><span style="--at:100%">100</span></div>
+        </div>
+        <p class="g-desc" id="globalDesc" aria-live="polite"></p>
+      </section>
+
+      <section class="stats" aria-label="Overview">
+        <div class="stat"><span class="stat-k">Connected</span><span class="stat-v num" id="statConnected">0</span></div>
+        <div class="stat"><span class="stat-k">Speaking</span><span class="stat-v num" id="statSpeaking">0</span></div>
+        <div class="stat"><span class="stat-k">Balanced</span><span class="stat-v num" id="statBalanced">0</span></div>
+      </section>
+
+      <section class="channel" aria-label="Voice channel">
+        <div class="ch-title">
+          <b>Voice channel</b>
+          <span class="ch-name" id="channelName"></span>
+        </div>
+        <div class="toolbar">
+          <label class="search">
+            <span class="search-icon" id="searchIcon"></span>
+            <input type="search" id="search" placeholder="Search users" aria-label="Search users">
+          </label>
+          <div class="sort">
+            <span class="sort-icon" id="sortIcon"></span>
+            <select id="sort" aria-label="Sort users">
+              <option value="name">Alphabetical</option>
+              <option value="activity">Speaking activity</option>
+              <option value="in">Incoming level</option>
+              <option value="out">Output level</option>
+              <option value="gain">Gain correction</option>
+              <option value="deviation">Deviation from target</option>
+            </select>
+            <button type="button" class="icon-btn sm" id="resortBtn" hidden></button>
+          </div>
+          <div class="seg views" role="radiogroup" aria-label="View mode" id="viewSeg">
+            <button type="button" role="radio" data-view="list"></button>
+            <button type="button" role="radio" data-view="cards"></button>
+            <button type="button" role="radio" data-view="mixer"></button>
+          </div>
+        </div>
+        <div class="filters" role="radiogroup" aria-label="Filter users" id="filters">
+          <button type="button" role="radio" data-filter="all">All users</button>
+          <button type="button" role="radio" data-filter="speaking">Speaking</button>
+          <button type="button" role="radio" data-filter="adjust">Needs adjustment</button>
+          <button type="button" role="radio" data-filter="muted">Muted</button>
+          <button type="button" role="radio" data-filter="excluded">Excluded</button>
+        </div>
+      </section>
+
+      <div class="col-head" id="colHead" aria-hidden="true">
+        <span>User / Incoming audio</span>
+        <span>Output / Correction</span>
+      </div>
+      <div class="users view-list" id="users"></div>
+      <div class="mixer-detail" id="mixerDetail"></div>
+      <div class="empty" id="empty" hidden></div>
+    </main>
+
+    <footer class="foot">
+      <span class="foot-status" id="footStatus"></span>
+      <span class="foot-note" id="footNote"></span>
+    </footer>
+  </div>
   <script src="popup.js"></script>
 </body>
 </html>
