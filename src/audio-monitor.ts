@@ -2,7 +2,7 @@
 // Measures a rolling RMS (~400 ms) in dBFS for every remote audio track.
 
 import { log, shortId, warn } from './log';
-import { ownContexts, ownElements, participantFor, tracks, type RemoteTrackInfo } from './state';
+import { displayNameFor, ownContexts, ownElements, participantFor, tracks, type RemoteTrackInfo } from './state';
 
 const TICK_MS = 50;
 const WINDOW_MS = 400;
@@ -129,6 +129,8 @@ function tick(): void {
 }
 
 export function labelFor(info: RemoteTrackInfo): string {
+  const name = displayNameFor(info);
+  if (name) return `${name} ${shortId(info.track.id)}`;
   const who = participantFor(info);
   const parts = [shortId(info.track.id), `mid=${info.mid ?? '?'}`];
   if (info.ssrc !== undefined) parts.push(`ssrc=${info.ssrc}`);

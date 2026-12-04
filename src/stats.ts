@@ -3,7 +3,7 @@
 // and the receiver-reported audio level.
 
 import { log, shortId } from './log';
-import { peerConnections, ssrcToParticipant, tracks } from './state';
+import { participantNames, peerConnections, ssrcToParticipant, tracks } from './state';
 
 const POLL_MS = 2000;
 let timer: number | undefined;
@@ -29,7 +29,8 @@ async function pollOnce(): Promise<void> {
         log(
           `PC#${pcId} track ${shortId(info.track.id)} mid=${s.mid ?? info.mid} ` +
             (prev === undefined ? `has ssrc ${ssrc}` : `SSRC CHANGED ${prev} -> ${ssrc} (transceiver reused?)`) +
-            (who ? ` user=${who}` : ''),
+            (who ? ` user=${who}` : '') +
+            (who && participantNames.has(who) ? ` (${participantNames.get(who)})` : ''),
         );
       }
     });

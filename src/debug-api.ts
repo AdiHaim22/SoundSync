@@ -3,7 +3,16 @@
 
 import { labelFor, monitors, setLevelLogging } from './audio-monitor';
 import { log, shortId, table, warn } from './log';
-import { elementsByTrackId, findTrack, participantFor, peerConnections, tracks } from './state';
+import {
+  displayNameFor,
+  elementsByTrackId,
+  findTrack,
+  participantFor,
+  participantNames,
+  peerConnections,
+  setParticipantName,
+  tracks,
+} from './state';
 import { applyGain, restore, setElementVolume } from './volume-controller';
 
 function resolve(id: string) {
@@ -20,7 +29,26 @@ const api = {
   __vb.gain('<id>', dB)       Method A: play track through our GainNode at dB (e.g. -12, +6)
   __vb.volume('<id>', 0..1)   Method B: set the page's own <audio> element volume
   __vb.restore('<id>')        undo gain/volume experiments for a track
-  __vb.pcs()                  list peer connections`);
+  __vb.pcs()                  list peer connections
+  __vb.name('<id>', 'Name')   label a participant (track id or user id); saved for next time
+  __vb.name('<id>', null)     remove a label
+  __vb.names()                list saved labels
+Anywhere '<id>' is accepted you can also pass a saved name.`);
+  },
+  name(id: string, name: string | null) {
+    const pid = /^\d{5,}$/.test(id) ? id : (() => {
+      const info = resolve(id);
+      return info ? participantFor(info) : undefined;
+    })();
+    if (!pid) {
+      warn(`cannot find a participant id for "${id}" yet (the person may need to speak once first)`);
+      return;
+    }
+    setParticipantName(pid, name);
+    log(name ? `user ${pid} is now labelled "${name}"` : `label removed for user ${pid}`);
+  },
+  names() {
+    table([...participantNames.entries()].map(([user, name]) => ({ user, name })));
   },
   tracks() {
     table(
@@ -28,6 +56,7 @@ const api = {
         const m = monitors.get(t.track.id);
         const els = elementsByTrackId.get(t.track.id);
         return {
+          name: displayNameFor(t),
           id: shortId(t.track.id),
           pc: t.pcId,
           mid: t.mid,
