@@ -1,66 +1,146 @@
 # VoiceBalance
 
-Chrome (MV3) extension that normalizes the loudness of each participant in a
-voice call, on the listener's side only. **Current state: Phase 3, working on
-Discord web**. The popup ("SoundSync" dashboard) has a target volume, live
-in/out meters, three views (compact list, cards, mixer), per-user settings
-(lock/exclude, mute, manual volume, own target, limits) and an audio settings
-sheet with presets. It can also be docked in Chrome's side panel or popped out
-into its own window (buttons in its header); both follow the Discord tab even
-when another tab is active. Nothing is recorded, stored, or sent anywhere.
+**Stop riding the volume sliders.** VoiceBalance is a Chrome extension that
+automatically evens out how loud each person sounds in a Discord voice call,
+so the quiet friend and the loud friend end up at the same level for you.
 
-## How it works (Discord)
+It only changes what *you* hear. Nobody else in the call is affected, and no
+audio ever leaves your computer.
 
-- `src/content-main.ts` (MAIN world, `document_start`) hooks `RTCPeerConnection`,
-  measures each remote track with an `AnalyserNode`, and runs `src/normalizer.ts`
-  per participant (`src/engine.ts`).
-- While enabled, each participant is played through our `GainNode` → safety
-  limiter → speakers, and Discord's own `<audio>` element is kept silent. Discord
-  still reads and writes its own volume value (hooked), and its mute, deafen and
-  output device are mirrored. Disabling or excluding restores Discord's value exactly.
-- `src/content-bridge.ts` (isolated world) syncs settings from `chrome.storage`
-  and relays popup requests. `popup/` is plain HTML/CSS/TS (no framework):
-  `levels.ts` (pure status logic and the 0-100% scale: 70% = -24 dBFS, 0.4 dB per %),
-  `views.ts` (rows/cards/strips/detail), `settings-panel.ts`, `source.ts` (real data),
-  and `sim.ts`: a clearly labelled **simulation layer** for previewing without a call.
-  It runs the real normalizer on synthetic levels and never writes real settings.
+> Built with [Claude](https://claude.com/claude-code) (Anthropic's AI coding
+> assistant) as a for-fun side project to make everyday calls a bit nicer.
 
-## Build
+---
+
+## Why
+
+Everyone in a call has a different mic, distance, gain and voice. Setting every
+Discord user slider to the same percentage does not make them sound equally
+loud. VoiceBalance listens to each person separately, measures how loud they
+actually are, and adjusts each one toward a single target volume that you pick.
+
+## What it does
+
+- **Per-person auto volume**: each participant gets their own gain, adjusted smoothly while they talk.
+- **One target**: a single "target volume" slider for everyone.
+- **No noise boosting**: gain only adapts while someone is speaking, so silence and background hiss are never pumped up.
+- **Shout protection**: sudden loud moments are pulled down quickly, and a final limiter prevents clipping.
+- **Per-user control**: exclude someone from auto mode, mute them, set a manual volume, give them their own target or limits. Settings are remembered.
+- **Live dashboard**: input level, output level and the correction applied, per person. Three views: compact list, cards, mixer.
+- **Side panel or pop-out window**: keep the dashboard open next to Discord.
+- **Clean off switch**: turning it off restores Discord's own volumes exactly.
+
+## Privacy
+
+- All processing happens locally in your browser with the Web Audio API.
+- No audio is recorded, stored or sent anywhere. The extension makes no network requests.
+- The only thing saved is your settings (target volume, per-user preferences) in `chrome.storage`.
+- It only runs on `discord.com`.
+
+## Install
+
+### Option A: from a release ZIP (easiest)
+
+1. Download the latest `voicebalance-x.y.z.zip` from the [Releases](../../releases) page and unzip it.
+2. Open `chrome://extensions` and turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select the unzipped folder.
+4. Pin the VoiceBalance icon from the puzzle-piece menu.
+
+### Option B: build from source
+
+Requires [Node.js](https://nodejs.org/) 20+.
 
 ```powershell
+git clone https://github.com/AdiHaim22/VoiceBalance.git
+cd VoiceBalance
 npm install
-npm run build      # or: npm run watch
+npm run build
 ```
 
-Output goes to `dist/`. Load it via `chrome://extensions` → Developer mode →
-**Load unpacked** → select the `dist` folder. After each rebuild, click the reload
-icon on the extension card and reload the Discord tab.
+Then load the `dist` folder with **Load unpacked** as above.
+After rebuilding, click the reload icon on the extension card and reload the Discord tab.
 
-## Normalizer (Phase 2)
+## How to use
 
-`src/normalizer.ts` is the pure, framework-free algorithm: per-participant
-speech-gated RMS (400 ms window), energy VAD with hysteresis and hangover,
-clamped dB-domain correction, attack/release smoothing, and a peak ceiling.
-No DOM or Web Audio dependency.
+1. Open [discord.com/app](https://discord.com/app) in Chrome (the web version, not the desktop app).
+   If Discord was already open before you installed the extension, reload the tab.
+2. Join a voice channel.
+3. Click the VoiceBalance icon. You will see everyone in the call with live meters.
+4. Set the **target volume**. Everyone is pulled toward that level as they speak.
+5. Click a person to open their settings (exclude, mute, manual volume, own target).
+6. Use the power toggle to turn everything off and get Discord's normal audio back.
+
+Tip: give it a few seconds of someone talking before judging. It adapts gradually on purpose, so speech keeps its natural dynamics.
+
+## How it works
+
+```text
+Discord WebRTC ──► per-person audio track
+                        │
+                        ├─► AnalyserNode ──► measure loudness (RMS, ~400 ms window)
+                        │                          │
+                        │                   voice activity gate
+                        │                          │
+                        │                   gain = target − measured (dB),
+                        │                   clamped and smoothed
+                        │                          ▼
+                        └─────────────────► GainNode ──► limiter ──► speakers
+```
+
+1. **Hooking the call.** A content script runs in the page at `document_start`,
+   before Discord creates its connections, and wraps `RTCPeerConnection`. Every
+   incoming audio track (one per participant on Discord) is picked up as it arrives.
+2. **Who is who.** Each track is mapped to a Discord user via its SSRC and
+   Discord's own "speaking" events, then matched to the names shown on the page.
+3. **Measuring.** Each track feeds a Web Audio `AnalyserNode`. A rolling RMS
+   level is computed while the person is speaking; a gate with hysteresis and a
+   hangover time decides when they are speaking.
+4. **Correcting.** The normalizer (`src/normalizer.ts`, pure TypeScript with no
+   browser dependencies, unit tested) computes the needed correction in dB,
+   clamps it to a configurable range, and smooths it with separate attack and
+   release times so there are no jumps.
+5. **Playing.** While enabled, each person is played through their own `GainNode`
+   and a shared safety limiter, and Discord's own `<audio>` element is kept silent.
+   Discord's mute, deafen and output device are mirrored. Disabling or excluding
+   someone hands audio back to Discord with its original volume.
+
+## Limitations
+
+- **Discord web only** for now. Google Meet and Zoom web are possible future targets.
+- **Not the Discord desktop app.** Modifying the desktop client would break Discord's terms, so it is intentionally not supported.
+- Chrome (and Chromium-based browsers such as Edge or Brave), version 116+.
+
+## Project structure
+
+```text
+src/
+  content-main.ts      MAIN-world hook: RTCPeerConnection, playback, engine wiring
+  content-bridge.ts    isolated world: settings sync and popup messaging
+  normalizer.ts        pure DSP/AGC algorithm (no DOM, no Web Audio)
+  engine.ts            runs one normalizer per participant
+  audio-monitor.ts     per-track analysers
+  services/discord.ts  Discord-specific participant mapping
+popup/                 dashboard UI (plain HTML/CSS/TS, no framework)
+tests/                 Vitest tests and local test pages
+docs/                  feasibility findings and Discord test guide
+```
+
+## Development
 
 ```powershell
-npm test
+npm run watch      # rebuild on change
+npm test           # Vitest unit tests (normalizer, settings)
+npm run typecheck
 ```
 
-## Debug console (`window.__vb`)
+- `node tests/serve.mjs` serves local test pages without Discord:
+  - `http://localhost:5179/tests/loopback.html`: two tones at -12 and -30 dBFS over a local RTCPeerConnection.
+  - `http://localhost:5179/tests/popup-preview.html`: the dashboard with simulated participants.
+- On a Discord tab, the console exposes `window.__vb` for debugging. Type `__vb.help()`.
+- Full Discord test walkthrough: [docs/discord-test-guide.md](docs/discord-test-guide.md).
+- Feasibility research (Phase 1): [docs/poc-findings.md](docs/poc-findings.md).
 
-`src/content-main.ts` runs in the page's MAIN world at `document_start` and:
+## Credits
 
-- wraps `RTCPeerConnection` and logs every remote audio track (id, mid, stream ids, add/remove, mute/unmute);
-- polls `getStats()` to map each track to its SSRC (and flags CSRCs = server-side mixing);
-- on Discord, passively reads the voice gateway "Speaking" events to map SSRC → user id;
-- measures a 400 ms rolling RMS (dBFS) per track with an `AnalyserNode`;
-- logs how the page plays remote audio (`<audio>` element vs. Web Audio);
-- exposes `window.__vb` for debugging (`__vb.state()`, `__vb.levels()`, `__vb.name()`). Type `__vb.help()`.
-
-Local tests without Discord (`node tests/serve.mjs`):
-- `http://localhost:5179/tests/loopback.html`: two tones at -12 and -30 dBFS over a local RTCPeerConnection.
-- `http://localhost:5179/tests/popup-preview.html`: the popup with simulated participants
-  (in the extension: open the popup on a non-Discord tab and click "Preview with simulated data").
-
-Testing on Discord: see `docs/discord-test-guide.md`.
+Made for fun and a better quality of life on voice calls, built together with
+[Claude](https://claude.com/claude-code) by Anthropic.
