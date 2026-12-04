@@ -1,26 +1,18 @@
 // Console API for debugging: window.__vb
-// Track arguments accept the 8-char short id printed in the logs, a user id, or a saved name.
+// Track arguments accept the 8-char short id printed in the logs, or a user id.
+// Names: shown automatically from the service; rename people in the popup.
 
 import { monitors } from './audio-monitor';
 import { participantKey, setLevelLogging, snapshot } from './engine';
-import { log, shortId, table, warn } from './log';
+import { log, shortId, table } from './log';
 import { discordDisplayName, discordDomProbe, readVoiceMembers } from './services/discord';
 import {
-  displayNameFor,
   elementsByTrackId,
-  findTrack,
   participantFor,
-  participantNames,
   peerConnections,
-  setParticipantName,
   tracks,
 } from './state';
 
-function resolve(id: string) {
-  const info = findTrack(id);
-  if (!info) warn(`no unique remote audio track matches "${id}". Run __vb.tracks()`);
-  return info;
-}
 
 const api = {
   help() {
@@ -28,9 +20,6 @@ const api = {
   __vb.state()                what the popup sees: participants, gains, settings
   __vb.tracks()               low-level table of remote audio tracks
   __vb.levels(true|false)     turn the 1-second level log on/off
-  __vb.name('<id>', 'Name')   label a participant (track id, user id or name); saved for next time
-  __vb.name('<id>', null)     remove a label
-  __vb.names()                list saved labels
   __vb.voiceMembers()         names detected automatically from the voice channel list
   __vb.domProbe()             diagnostics: how Discord shows the voice channel members
   __vb.pcs()                  list peer connections
@@ -54,7 +43,7 @@ Settings (on/off, target, exclusions) live in the extension popup.`);
   tracks() {
     table(
       [...tracks.values()].map((t) => ({
-        name: displayNameFor(t),
+        name: participantFor(t) ? discordDisplayName(participantFor(t)!) : null,
         id: shortId(t.track.id),
         key: participantKey(t),
         pc: t.pcId,
@@ -82,23 +71,6 @@ Settings (on/off, target, exclusions) live in the extension popup.`);
       })),
     );
   },
-  name(id: string, name: string | null) {
-    const pid = /^\d{5,}$/.test(id)
-      ? id
-      : (() => {
-          const info = resolve(id);
-          return info ? participantFor(info) : undefined;
-        })();
-    if (!pid) {
-      warn(`cannot find a participant id for "${id}" yet (the person may need to speak once first)`);
-      return;
-    }
-    setParticipantName(pid, name);
-    log(name ? `user ${pid} is now labelled "${name}"` : `label removed for user ${pid}`);
-  },
-  names() {
-    table([...participantNames.entries()].map(([user, name]) => ({ user, name })));
-  },
   /** Names detected automatically from Discord's voice channel list. */
   voiceMembers() {
     const members = readVoiceMembers();
@@ -106,7 +78,7 @@ Settings (on/off, target, exclusions) live in the extension popup.`);
     table(
       [...tracks.values()].map((t) => {
         const pid = participantFor(t);
-        return { user: pid, label: displayNameFor(t), detected: pid ? discordDisplayName(pid) : null };
+        return { user: pid, detected: pid ? discordDisplayName(pid) : null };
       }),
     );
     return members;

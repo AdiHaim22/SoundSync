@@ -25,7 +25,7 @@ import { Normalizer, blockStats, dbToLinear, peakToDb, toDb } from './normalizer
 import { normalizerConfig, userOverrides } from './tuning';
 import { getPageVolume, isControlled, releaseControl, takeControl } from './playback-hooks';
 import { discordDisplayName, learnFromSpeaking } from './services/discord';
-import { elementsByTrackId, participantFor, participantNames, tracks, type RemoteTrackInfo } from './state';
+import { elementsByTrackId, participantFor, tracks, type RemoteTrackInfo } from './state';
 
 const TICK_MS = 50;
 const MAX_BLOCK_MS = 200; // after timer throttling, don't pretend we heard more than this
@@ -59,14 +59,13 @@ export function participantKey(info: RemoteTrackInfo): string {
 const isDiscord = /(^|\.)discord\.com$/i.test(location.hostname);
 let lastNameLearn = 0;
 
-// Name priority: the name Discord shows > a manual label (__vb.name) > a fallback.
+// The service's own name (e.g. Discord) or a fallback. A custom name set in the
+// popup (settings.users[key].name) is applied on top of this and always wins.
 function displayName(key: string): string {
   if (isDiscord && !key.startsWith('track:')) {
     const n = discordDisplayName(key);
     if (n) return n;
   }
-  const label = participantNames.get(key);
-  if (label) return label;
   if (key.startsWith('track:')) return `Track ${shortId(key.slice(6))}`;
   return `User …${key.slice(-4)}`;
 }

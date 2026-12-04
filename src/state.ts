@@ -37,50 +37,20 @@ export function participantFor(info: RemoteTrackInfo): string | undefined {
   return info.ssrc !== undefined ? ssrcToParticipant.get(info.ssrc) : undefined;
 }
 
-// Human-readable names for participant ids, set manually from the console.
-// Stored in the site's localStorage (only names, never audio). We grab the
-// localStorage reference at document_start because some sites (Discord)
-// remove window.localStorage later.
-const NAMES_KEY = 'voicebalance.participantNames';
-let storage: Storage | null = null;
+// Early console labels (__vb.name) were replaced by names from the service and
+// custom names set in the popup. Remove any labels left in the site's storage.
 try {
-  storage = window.localStorage;
+  window.localStorage?.removeItem('voicebalance.participantNames');
 } catch {
-  storage = null;
-}
-
-export const participantNames = new Map<string, string>();
-try {
-  const raw = storage?.getItem(NAMES_KEY);
-  if (raw) for (const [k, v] of Object.entries(JSON.parse(raw) as Record<string, string>)) participantNames.set(k, v);
-} catch {
-  /* ignore corrupt or unavailable storage */
-}
-
-export function setParticipantName(participantId: string, name: string | null): void {
-  if (name) participantNames.set(participantId, name);
-  else participantNames.delete(participantId);
-  try {
-    storage?.setItem(NAMES_KEY, JSON.stringify(Object.fromEntries(participantNames)));
-  } catch {
-    /* names just won't survive a reload */
-  }
-}
-
-export function displayNameFor(info: RemoteTrackInfo): string | undefined {
-  const id = participantFor(info);
-  return id ? participantNames.get(id) : undefined;
+  /* storage unavailable */
 }
 
 export function findTrack(idOrPrefix: string): RemoteTrackInfo | undefined {
   const exact = tracks.get(idOrPrefix);
   if (exact) return exact;
   const all = [...tracks.values()];
-  // A participant name or id (prefer the most recently added track for that person).
-  const byPerson = all.filter((t) => {
-    const pid = participantFor(t);
-    return pid !== undefined && (pid === idOrPrefix || participantNames.get(pid) === idOrPrefix);
-  });
+  // A participant id (prefer the most recently added track for that person).
+  const byPerson = all.filter((t) => participantFor(t) === idOrPrefix);
   if (byPerson.length) return byPerson[byPerson.length - 1];
   const needle = idOrPrefix.replace(/[{}]/g, '');
   const matches = all.filter((t) => t.track.id.replace(/[{}]/g, '').startsWith(needle));
