@@ -29,11 +29,11 @@ speech), and each can be attenuated or boosted audibly without breaking playback
 - **Playback through a detached `<audio>` element per track** (`new Audio()`, not in the
   DOM), with `srcObject` set to that participant's stream. Setting this element's
   `volume` to 0 fully silenced the participant, so it is the audible path.
-- **Per-user volume:** Discord sets `element.volume` per participant. We observed
-  0.18–0.34 at default settings.
-- **`muted` toggling:** Discord sets `element.muted` to true or false on some participants
-  during the call. The reason is not yet known; it may be related to speaking state or
-  audio-device handling.
+- **Per-user volume:** Discord sets `element.volume` per participant from the
+  right-click "User Volume" slider. The values we observed (0.18–0.34) come from
+  sliders the user had set by hand.
+- **`muted` toggling:** Discord sets `element.muted` when the user mutes or unmutes a
+  participant locally (right-click → Mute). It is not automatic.
 - **Web Audio as well:** Discord also calls `AudioContext.createMediaStreamSource()` on
   every remote track. The element test shows this graph is not the audible path. It is
   probably used for speaking detection or visualization.
@@ -76,10 +76,11 @@ about -36.2 dBFS. This confirms the core problem the extension is meant to solve
 2. **Apply the correction by default through the element's `volume` (method B).** Hook
    the `volume` setter so that:
    - Discord's intended value is remembered as `pageVolume`;
-   - the value actually applied is `min(1, pageVolume × correction)`.
+   - the value actually applied is `min(1, base × correction)`, where `base` is
+     `pageVolume` or 1, depending on the slider decision under "Open questions".
 
-   This keeps Discord's mute, deafen, device selection and per-user sliders fully
-   working, and removing the hook restores the original behavior exactly.
+   This keeps Discord's mute, deafen and device selection fully working, and removing
+   the hook restores the original behavior exactly.
 3. **Fall back to method A** (our `GainNode`) only when a participant needs more boost
    than the element allows. If we do that, mirror `muted`, `volume` and `sinkId` from
    the element.
@@ -89,9 +90,14 @@ about -36.2 dBFS. This confirms the core problem the extension is meant to solve
 
 ## Open questions
 
-- Why does Discord toggle `muted` on some participants' elements during a call?
-- Where do the default per-user volumes (0.18–0.34) come from: user-set sliders, or
-  Discord's own mapping?
+- **How should our correction combine with Discord's per-user sliders?** Today users set
+  these sliders by hand to compensate for loud and quiet people, which is exactly what
+  VoiceBalance automates. Options:
+  - ignore the slider while VoiceBalance is on, and give back Discord's value when it is
+    turned off;
+  - multiply our correction by the slider, treating it as a personal preference.
+
+  Proposed default: ignore it, with a setting to respect it. To be decided in Phase 3.
 - The voice gateway mapping depends on JSON op 5 messages on the main thread. If Discord
   moves these to binary or to a worker, we would fall back to correlating with the DOM
   speaking indicator.
