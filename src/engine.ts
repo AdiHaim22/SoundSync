@@ -24,7 +24,7 @@ import {
 import { Normalizer, blockStats, dbToLinear, peakToDb, toDb } from './normalizer';
 import { normalizerConfig, userOverrides } from './tuning';
 import { getPageVolume, isControlled, releaseControl, takeControl } from './playback-hooks';
-import { discordDisplayName } from './services/discord';
+import { discordDisplayName, learnFromSpeaking } from './services/discord';
 import { elementsByTrackId, participantFor, participantNames, tracks, type RemoteTrackInfo } from './state';
 
 const TICK_MS = 50;
@@ -55,6 +55,9 @@ const views = new Map<string, TrackView>();
 export function participantKey(info: RemoteTrackInfo): string {
   return participantFor(info) ?? `track:${info.track.id}`;
 }
+
+const isDiscord = /(^|\.)discord\.com$/i.test(location.hostname);
+let lastNameLearn = 0;
 
 function displayName(key: string): string {
   const label = participantNames.get(key);
@@ -182,6 +185,13 @@ function tick(): void {
     v.peakDb = Math.max(peak, v.peakDb - decay);
     v.pageMuted = silent;
     views.set(id, v);
+  }
+
+  if (isDiscord && now - lastNameLearn >= 500) {
+    lastNameLearn = now;
+    const speaking = new Set<string>();
+    for (const v of views.values()) if (normalizer.state(v.key)?.active) speaking.add(v.key);
+    learnFromSpeaking([...speaking]);
   }
 
   if (levelLogging && now - lastLevelLog >= 1000) {

@@ -67,23 +67,109 @@ function textNear(start: Element): string | null {
   return null;
 }
 
+// ---- Voice channel member list ----------------------------------------------
+// Discord's channel sidebar renders each voice member as an element whose class
+// contains "voiceUser", with an avatar (background-image or <img>) and the
+// display name in a "username" element. Avatar URLs contain the user id in two
+// forms: /avatars/<id>/<hash> and /guilds/<guild>/users/<id>/avatars/<hash>.
+// Default avatars (/embed/avatars/N.png) carry no id; those are matched by
+// correlating Discord's speaking indicator with who we hear (learnFromSpeaking).
+
+const AVATAR_ID_RES = [/\/users\/(\d{5,})\/avatars\//, /\/avatars\/(\d{5,})\//];
+const VOICE_LIST_TTL_MS = 2000;
+
+export interface VoiceMember {
+  name: string;
+  userId: string | null;
+  speaking: boolean;
+}
+
+let voiceListCache: { at: number; members: VoiceMember[] } = { at: 0, members: [] };
+/** Names learned by correlating speaking indicators with audio, per session. */
+const learnedNames = new Map<string, string>();
+
+function userIdFromUrl(url: string): string | null {
+  for (const re of AVATAR_ID_RES) {
+    const m = url.match(re);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+export function readVoiceMembers(): VoiceMember[] {
+  const now = Date.now();
+  if (now - voiceListCache.at < VOICE_LIST_TTL_MS) return voiceListCache.members;
+  const members: VoiceMember[] = [];
+  try {
+    const seenNames = new Set<string>();
+    for (const row of document.querySelectorAll('[class*="voiceUser"]')) {
+      // One row per member: skip "voiceUsers" list containers and nested parts.
+      if (!/voiceUser(?!s)/.test(String(row.className))) continue;
+      const nameEl = row.querySelector('[class*="usernameFont"], [class*="username"]');
+      const name = nameEl?.textContent?.trim();
+      if (!name || name.length > 40 || seenNames.has(name)) continue;
+      seenNames.add(name);
+      let userId: string | null = null;
+      for (const a of row.querySelectorAll('img, [style*="avatars"]')) {
+        const url = (a instanceof HTMLImageElement ? a.src : '') || (a as HTMLElement).style?.backgroundImage || '';
+        userId = userIdFromUrl(url);
+        if (userId) break;
+      }
+      const speaking = !!row.querySelector('[class*="speaking" i]') || /speaking/i.test(String(row.className));
+      members.push({ name, userId, speaking });
+    }
+  } catch {
+    /* DOM changed: fall back to other sources */
+  }
+  voiceListCache = { at: now, members };
+  return members;
+}
+
+function nameFromAnyAvatar(userId: string): string | null {
+  try {
+    const hits = document.querySelectorAll(
+      `img[src*="/avatars/${userId}/"], [style*="/avatars/${userId}/"], img[src*="/users/${userId}/avatars/"], [style*="/users/${userId}/avatars/"]`,
+    );
+    for (const h of hits) {
+      const name = textNear(h);
+      if (name) return name;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
 export function discordDisplayName(userId: string): string | null {
+  const fromList = readVoiceMembers().find((m) => m.userId === userId);
+  if (fromList) return fromList.name;
+  const learned = learnedNames.get(userId);
+  if (learned) return learned;
   const cached = nameCache.get(userId);
   const now = Date.now();
   if (cached && now - cached.at < NAME_TTL_MS) return cached.name;
-  let name: string | null = null;
-  try {
-    const needle = `/avatars/${userId}/`;
-    const hits = document.querySelectorAll(`img[src*="${needle}"], [style*="${needle}"]`);
-    for (const h of hits) {
-      name = textNear(h);
-      if (name) break;
-    }
-  } catch {
-    name = null;
-  }
+  const name = nameFromAnyAvatar(userId);
   nameCache.set(userId, { name, at: now });
   return name;
+}
+
+/**
+ * Learn names of members without an id in their avatar: when exactly one
+ * participant is speaking according to the audio and exactly one unmatched
+ * voice member shows Discord's speaking indicator, they are the same person.
+ */
+export function learnFromSpeaking(speakingUserIds: string[]): void {
+  if (speakingUserIds.length !== 1) return;
+  const userId = speakingUserIds[0];
+  if (!/^\d{5,}$/.test(userId) || learnedNames.has(userId)) return;
+  const members = readVoiceMembers();
+  if (members.some((m) => m.userId === userId)) return; // already known by avatar
+  const candidates = members.filter((m) => m.speaking && m.userId === null);
+  if (candidates.length !== 1) return;
+  const taken = new Set(learnedNames.values());
+  if (taken.has(candidates[0].name)) return;
+  learnedNames.set(userId, candidates[0].name);
+  log(`discord: learned name "${candidates[0].name}" for user ${userId} from the speaking indicator`);
 }
 
 // ---- DOM diagnostics ---------------------------------------------------------
