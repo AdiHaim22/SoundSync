@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SoundSync BetterDiscord plugin in a mock Discord</title>
+<!-- Dev-only: runs the built plugin against a fake BdApi and voice connection. -->
+<body style="margin:0;background:#313338;color:#dbdee1;font:14px system-ui;height:100vh">
+<div style="position:absolute;left:0;bottom:0;width:240px;background:#232428;padding:8px">
+  <div style="display:flex;align-items:center;gap:4px">
+    <div class="rtcConnectionStatus_abc12" style="flex:1"><div style="color:#23a55a">Voice Connected</div><div style="font-size:12px">General / Friends</div></div>
+    <button style="width:32px;height:32px">N</button><button style="width:32px;height:32px">X</button>
+  </div>
+  <div style="height:52px;margin-top:8px;background:#1e1f22;border-radius:4px"></div>
+</div>
+<div id="settings" style="position:absolute;left:300px;top:20px;width:640px"></div>
+<script>
+const people = { '111111111111111111': ['Alex', 0.5], '222222222222222222': ['Sam', 0.08], '333333333333333333': ['Noa', 0.2] };
+const conn = { context: 'default',
+  getStats(cb) { const t = performance.now() / 1000; const inbound = {};
+    Object.entries(people).forEach(([id, [, a]], i) => { const on = Math.sin(t * 0.8 + i * 2) > 0; inbound[id] = [{ type: 'audio', audioLevel: on ? a * (0.6 + 0.4 * Math.random()) : 0 }]; });
+    cb({ rtp: { inbound } }); },
+  setLocalVolume(id, v) { window.lastVolumes = { ...(window.lastVolumes || {}), [people[id][0]]: Math.round(v) }; } };
+const stores = {
+  MediaEngineStore: { getMediaEngine: () => ({ eachConnection: (f) => f(conn) }), getLocalVolume: () => 100, isLocalMute: () => false },
+  UserStore: { getUser: (id) => ({ globalName: people[id]?.[0] }) },
+  SelectedChannelStore: { getVoiceChannelId: () => '1' },
+};
+let saved;
+window.BdApi = { Webpack: { getStore: (n) => stores[n], getByKeys: () => null },
+  Data: { load: () => saved, save: (p, k, d) => { saved = d; } },
+  UI: { showToast: console.log }, Logger: { info: console.log, warn: console.warn, error: console.error } };
+var module = { exports: {} };
+</script>
+<script src="../betterdiscord/SoundSync.plugin.js"></script>
+<script>
+const plugin = new module.exports();
+plugin.start();
+document.getElementById('settings').append(plugin.getSettingsPanel());
+</script>
+</body>
