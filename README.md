@@ -115,7 +115,9 @@ Discord WebRTC ──► per-person audio track
 ## Limitations
 
 - **Discord web only** for now. Google Meet and Zoom web are possible future targets.
-- **Not the Discord desktop app.** Modifying the desktop client would break Discord's terms, so it is intentionally not supported.
+- **Discord desktop app:** the extension does not work there. A separate, experimental
+  [BetterDiscord plugin](betterdiscord/README.md) does, but BetterDiscord breaks
+  Discord's terms of service, so use it at your own risk.
 - Chrome (and Chromium-based browsers such as Edge or Brave), version 116+.
 
 ## Project structure

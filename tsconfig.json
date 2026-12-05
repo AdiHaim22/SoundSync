@@ -12,5 +12,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["chrome"]
   },
-  "include": ["src", "tests", "popup"]
+  "include": ["src", "tests", "popup", "betterdiscord/src"]
 }
