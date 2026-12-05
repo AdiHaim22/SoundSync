@@ -2,7 +2,7 @@
  * @name SoundSync
  * @author AdiHaim22
  * @description Automatically evens out how loud each person sounds in voice calls, on your side only. Never changes your saved Discord volumes. No audio is recorded or sent anywhere.
- * @version 0.3.3
+ * @version 0.4.0
  * @source https://github.com/AdiHaim22/SoundSync
  */
 // Generated from betterdiscord/src (SoundSync 0.2.0). Edit the sources, then run npm run build:bd.
@@ -263,6 +263,17 @@ var UNITY_VOLUME = 100;
 var MAX_VOLUME = 200;
 var RESEND_THRESHOLD_DB = 0.2;
 var SAMPLE_RATE = 48e3;
+var DEFAULT_PROFILES = [
+  { name: "Gaming", targetDb: -10, smoothing: "fast", maxBoostDb: 6, maxCutDb: 15 },
+  { name: "Chill", targetDb: -14, smoothing: "smooth", maxBoostDb: 6, maxCutDb: 12 },
+  { name: "Movie night", targetDb: -18, smoothing: "smooth", maxBoostDb: 4, maxCutDb: 18 }
+];
+var MAX_PROFILES = 8;
+function activeProfile(s) {
+  return s.profiles.find(
+    (p) => p.targetDb === s.targetDb && p.smoothing === s.smoothing && p.maxBoostDb === s.maxBoostDb && p.maxCutDb === s.maxCutDb
+  );
+}
 var SMOOTHING = {
   smooth: { label: "Smooth", attackMs: 600, releaseMs: 2500 },
   normal: { label: "Normal", attackMs: 300, releaseMs: 1200 },
@@ -276,6 +287,9 @@ var DEFAULT_DESKTOP_SETTINGS = {
   smoothing: "normal",
   excluded: [],
   trims: {},
+  manual: {},
+  silenced: [],
+  profiles: DEFAULT_PROFILES,
   levelIsPostVolume: false
 };
 var TARGET_RANGE_DB = { min: -30, max: 0 };
@@ -292,16 +306,72 @@ function sanitizeDesktopSettings(raw) {
       if (SNOWFLAKE.test(id) && t !== 0) trims[id] = t;
     }
   }
+  const manual = {};
+  if (r.manual && typeof r.manual === "object") {
+    for (const [id, v] of Object.entries(r.manual)) {
+      if (SNOWFLAKE.test(id) && typeof v === "number" && Number.isFinite(v)) manual[id] = clampNum(v, 0, MAX_VOLUME, 100);
+    }
+  }
+  const ids = (v) => Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === "string" && SNOWFLAKE.test(x)))] : [];
+  const smoothingOf = (v, fallback) => typeof v === "string" && v in SMOOTHING ? v : fallback;
+  let profiles = d.profiles;
+  if (Array.isArray(r.profiles)) {
+    profiles = r.profiles.filter((p) => !!p && typeof p === "object" && typeof p.name === "string").slice(0, MAX_PROFILES).map((p) => ({
+      name: String(p.name).trim().slice(0, 24) || "Profile",
+      targetDb: clampNum(p.targetDb, TARGET_RANGE_DB.min, TARGET_RANGE_DB.max, d.targetDb),
+      smoothing: smoothingOf(p.smoothing, d.smoothing),
+      maxBoostDb: clampNum(p.maxBoostDb, 0, 6, d.maxBoostDb),
+      maxCutDb: clampNum(p.maxCutDb, 0, 30, d.maxCutDb)
+    }));
+  }
   return {
     enabled: typeof r.enabled === "boolean" ? r.enabled : d.enabled,
     targetDb: clampNum(r.targetDb, TARGET_RANGE_DB.min, TARGET_RANGE_DB.max, d.targetDb),
     maxBoostDb: clampNum(r.maxBoostDb, 0, 6, d.maxBoostDb),
     maxCutDb: clampNum(r.maxCutDb, 0, 30, d.maxCutDb),
-    smoothing: typeof r.smoothing === "string" && r.smoothing in SMOOTHING ? r.smoothing : d.smoothing,
-    excluded: Array.isArray(r.excluded) ? [...new Set(r.excluded.filter((x) => typeof x === "string" && SNOWFLAKE.test(x)))] : [],
+    smoothing: smoothingOf(r.smoothing, d.smoothing),
+    excluded: ids(r.excluded),
     trims,
+    manual,
+    silenced: ids(r.silenced),
+    profiles,
     levelIsPostVolume: d.levelIsPostVolume
   };
+}
+function userMode(s, id) {
+  if (s.silenced.includes(id)) return "silenced";
+  if (id in s.manual) return "manual";
+  return "auto";
+}
+function modePatch(s, id, mode, manualVolume) {
+  const manual = { ...s.manual };
+  const silenced = new Set(s.silenced);
+  if (mode === "auto") {
+    delete manual[id];
+    silenced.delete(id);
+  } else if (mode === "manual") {
+    const v = manualVolume ?? manual[id] ?? UNITY_VOLUME;
+    manual[id] = Math.max(0, Math.min(MAX_VOLUME, Math.round(Number.isFinite(v) ? v : UNITY_VOLUME)));
+    silenced.delete(id);
+  } else {
+    silenced.add(id);
+  }
+  return { manual, silenced: [...silenced] };
+}
+function profilePatch(p) {
+  return { targetDb: p.targetDb, smoothing: p.smoothing, maxBoostDb: p.maxBoostDb, maxCutDb: p.maxCutDb };
+}
+function saveProfileAs(s, name) {
+  const n = name.trim().slice(0, 24);
+  if (!n) return null;
+  const p = { name: n, targetDb: s.targetDb, smoothing: s.smoothing, maxBoostDb: s.maxBoostDb, maxCutDb: s.maxCutDb };
+  const i = s.profiles.findIndex((x) => x.name.toLowerCase() === n.toLowerCase());
+  if (i >= 0) return s.profiles.map((x, j) => j === i ? p : x);
+  if (s.profiles.length >= MAX_PROFILES) return null;
+  return [...s.profiles, p];
+}
+function deleteProfileNamed(s, name) {
+  return s.profiles.filter((p) => p.name !== name);
 }
 function volumeToDb(volume) {
   return volume > 0 ? 20 * Math.log10(volume / UNITY_VOLUME) : -Infinity;
@@ -402,10 +472,12 @@ var DesktopController = class {
       const gainDb = this.normalizer.processStats(r.id, { meanSquare: amp * amp, peak: amp, frames });
       const st = this.normalizer.state(r.id);
       const speaking = st?.active ?? false;
+      const mode = userMode(s, r.id);
       const control = s.enabled && !isExcluded && !r.muted;
       if (control) {
-        const volume = dbToVolume(gainDb);
-        if (ours === void 0 || force || Math.abs(volumeToDb(volume) - volumeToDb(ours)) >= RESEND_THRESHOLD_DB) {
+        const volume = mode === "silenced" ? 0 : mode === "manual" ? s.manual[r.id] : dbToVolume(gainDb);
+        const moved = ours === void 0 || (volume === 0 || ours === 0 ? volume !== ours : Math.abs(volumeToDb(volume) - volumeToDb(ours)) >= RESEND_THRESHOLD_DB);
+        if (force || moved) {
           this.applied.set(r.id, volume);
           result.set.push({ id: r.id, volume });
         }
@@ -417,6 +489,8 @@ var DesktopController = class {
       if (r.muted) status = "muted";
       else if (isExcluded) status = "excluded";
       else if (!s.enabled) status = "off";
+      else if (mode === "silenced") status = "silenced";
+      else if (mode === "manual") status = "manual";
       else if (st?.speechDb == null) status = "learning";
       else if (st.gainDb >= maxGainDb - 0.5 || st.gainDb <= -s.maxCutDb + 0.5) status = "limit";
       else status = "balancing";
@@ -429,7 +503,9 @@ var DesktopController = class {
         speaking,
         excluded: isExcluded,
         status,
-        trimDb
+        trimDb,
+        mode,
+        manualVolume: mode === "manual" ? s.manual[r.id] : null
       });
     }
     for (const id of this.applied.keys()) if (!present.has(id)) this.applied.delete(id);
@@ -554,7 +630,9 @@ var STATUS_TEXT = {
   limit: "",
   off: "off",
   excluded: "excluded",
-  muted: "muted"
+  muted: "muted",
+  manual: "",
+  silenced: "silenced"
 };
 var STATUS_HINT = {
   balancing: "Being balanced",
@@ -562,7 +640,9 @@ var STATUS_HINT = {
   limit: "At the limit: the correction is as large as your Max boost / Max cut allow.",
   off: "SoundSync is off: Discord volume in use",
   excluded: "Auto-balance is off for this person: Discord volume in use",
-  muted: "Muted in Discord: left alone"
+  muted: "Muted in Discord: left alone",
+  manual: "Fixed volume set by you (click the name to change)",
+  silenced: "Silenced by SoundSync for this call (click the name to change)"
 };
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -628,6 +708,7 @@ var CSS = `
 .ss-colhead span:nth-child(3){text-align:right}
 .ss-detail{display:none;flex-direction:column;gap:8px;margin:0 8px 6px;padding:10px 12px;border-radius:8px;background:var(--ss-bg2);border:1px solid var(--ss-line)}
 .ss-detail.ss-show{display:flex}
+.ss-detail-part{display:flex;flex-direction:column;gap:8px}
 .ss-detail-actions{display:flex;gap:8px;flex-wrap:wrap}
 .ss-empty{color:var(--ss-muted);padding:14px 8px;text-align:center}
 .ss-legend{display:flex;gap:12px;color:var(--ss-muted);font-size:11px;align-items:center}
@@ -651,6 +732,23 @@ var CSS = `
 .ss-vbtn.ss-active::after{content:'';position:absolute;right:3px;top:3px;width:6px;height:6px;border-radius:50%;background:#34d399;box-shadow:0 0 0 2px var(--background-secondary-alt,#232428)}
 .ss-vbtn.ss-floating{position:fixed;left:12px;bottom:120px;z-index:1000;width:36px;height:36px;border-radius:10px;background:#11141c;border:1px solid #292d38}
 .ss-pop{position:fixed;z-index:1001}
+.ss-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ss-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ss-line);background:var(--ss-bg2);color:var(--ss-text2);
+  border-radius:999px;padding:3px 10px;cursor:pointer;font:inherit;font-size:12px}
+.ss-chip:hover{border-color:var(--ss-accent)}
+.ss-chip.on{background:var(--ss-accent);border-color:var(--ss-accent);color:#fff}
+.ss-chip .ss-x{opacity:0;border:0;background:none;color:inherit;cursor:pointer;padding:0 0 0 2px;font-size:13px;line-height:1}
+.ss-chip:hover .ss-x,.ss-chip .ss-x:focus-visible{opacity:.8}
+.ss-chip.ss-add{border-style:dashed}
+.ss-save{display:flex;gap:6px}
+.ss-save input{flex:1;min-width:0;background:var(--ss-bg2);border:1px solid var(--ss-line);border-radius:8px;color:var(--ss-text);padding:4px 8px;font:inherit;font-size:12px}
+.ss-headbtn{border:0;background:none;color:var(--ss-muted);cursor:pointer;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;flex:none;padding:0}
+.ss-headbtn:hover{background:var(--ss-surface);color:var(--ss-text)}
+.ss-headbtn[aria-pressed=true]{color:var(--ss-accent)}
+.ss-headbtn svg{width:16px;height:16px}
+.ss-compact .ss-head{cursor:grab;user-select:none}
+.ss-dragging .ss-head{cursor:grabbing}
+.ss-detail .ss-seg button{padding:3px 0;font-size:12px}
 @media (prefers-reduced-motion:reduce){.ss-switch,.ss-switch::after{transition:none}}
 `;
 function logo() {
@@ -719,6 +817,10 @@ var Dashboard = class {
   /** True while the pointer is over the list: keep the order still so clicks land where aimed. */
   hovering = false;
   untrack;
+  /** Header row: the floating panel adds its pin button here and uses it as a drag handle. */
+  head;
+  chips;
+  advRefs = [];
   destroy() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -728,6 +830,7 @@ var Dashboard = class {
     const s = this.host.settings();
     const root = el("div", `ss-root ss-${this.mode}`);
     const head = el("div", "ss-head");
+    this.head = head;
     const titles = el("div", "ss-grow");
     titles.append(el("div", "ss-title", "SoundSync"));
     this.sub = el("div", "ss-sub");
@@ -785,6 +888,12 @@ var Dashboard = class {
     this.targetValue = tv;
     target.append(tl, tr);
     root.append(target);
+    const profiles = el("div");
+    profiles.append(el("div", "ss-label", "Profiles"));
+    this.chips = el("div", "ss-chips");
+    profiles.append(this.chips);
+    root.append(profiles);
+    this.renderChips();
     const speed = el("div");
     speed.append(el("div", "ss-label", "Reaction speed"));
     const seg = el("div", "ss-seg");
@@ -811,6 +920,7 @@ var Dashboard = class {
     this.list.onmouseleave = () => this.hovering = false;
     this.empty = el("div", "ss-empty", "Join a voice channel to see who is in the call.");
     root.append(colhead, this.list, this.empty);
+    if (this.mode === "compact") root.append(this.advanced());
     if (this.mode === "page") {
       const legend = el("div", "ss-legend");
       const a = el("span");
@@ -819,19 +929,7 @@ var Dashboard = class {
       b.append(el("i", "out"), "What you hear");
       legend.append(a, b, el("span", void 0, "Click a name for personal settings."));
       root.append(legend);
-      const adv = el("details", "ss-details");
-      adv.append(el("summary", void 0, "Advanced"));
-      const body = el("div");
-      body.append(
-        this.slider("Max boost", 0, 6, s.maxBoostDb, "dB", "Discord allows up to +6 dB per person.", (v) => this.host.update({ maxBoostDb: v })),
-        this.slider("Max cut", 0, 30, s.maxCutDb, "dB", "How far a loud person can be turned down.", (v) => this.host.update({ maxCutDb: v }))
-      );
-      const reset = el("button", "ss-btn", "Reset learned levels");
-      reset.type = "button";
-      reset.onclick = () => this.host.resetLearning();
-      body.append(reset);
-      adv.append(body);
-      root.append(adv);
+      root.append(this.advanced());
       root.append(
         el(
           "div",
@@ -842,7 +940,83 @@ var Dashboard = class {
     }
     return root;
   }
-  slider(label, min, max, value, unit, hint, onChange) {
+  advanced() {
+    const s = this.host.settings();
+    const adv = el("details", "ss-details");
+    adv.append(el("summary", void 0, this.mode === "page" ? "Advanced" : "More settings"));
+    const body = el("div");
+    body.append(
+      this.slider("Max boost", 0, 6, s.maxBoostDb, "dB", "Discord allows up to +6 dB per person.", (v) => this.host.update({ maxBoostDb: v }), (x) => x.maxBoostDb),
+      this.slider("Max cut", 0, 30, s.maxCutDb, "dB", "How far a loud person can be turned down.", (v) => this.host.update({ maxCutDb: v }), (x) => x.maxCutDb)
+    );
+    const reset = el("button", "ss-btn", "Reset learned levels");
+    reset.type = "button";
+    reset.title = "Forget what was learned about everyone; SoundSync relearns as people talk";
+    reset.onclick = () => this.host.resetLearning();
+    body.append(reset);
+    adv.append(body);
+    return adv;
+  }
+  renderChips() {
+    const s = this.host.settings();
+    const active = activeProfile(s);
+    this.chips.replaceChildren();
+    for (const p of s.profiles) {
+      const chip = el("button", `ss-chip${p === active ? " on" : ""}`);
+      chip.type = "button";
+      chip.title = `Target ${targetToPercent(p.targetDb)}%, ${SMOOTHING[p.smoothing].label}, boost ${p.maxBoostDb} dB, cut ${p.maxCutDb} dB`;
+      chip.setAttribute("aria-pressed", String(p === active));
+      chip.append(p.name);
+      const x = el("span", "ss-x", "\xD7");
+      x.setAttribute("role", "button");
+      x.setAttribute("aria-label", `Delete profile ${p.name}`);
+      x.title = "Delete profile";
+      x.onclick = (e) => {
+        e.stopPropagation();
+        this.host.deleteProfile(p.name);
+        this.renderChips();
+      };
+      chip.append(x);
+      chip.onclick = () => {
+        this.host.applyProfile(p);
+        this.renderChips();
+        this.syncControls();
+      };
+      this.chips.append(chip);
+    }
+    if (s.profiles.length < MAX_PROFILES) {
+      const add = el("button", "ss-chip ss-add", "+ Save current");
+      add.type = "button";
+      add.title = "Save the current target, reaction speed and limits as a profile";
+      add.onclick = () => {
+        const form = el("div", "ss-save");
+        const input = el("input");
+        input.placeholder = "Profile name";
+        input.maxLength = 24;
+        const ok = el("button", "ss-btn", "Save");
+        ok.type = "button";
+        const cancel = el("button", "ss-btn", "Cancel");
+        cancel.type = "button";
+        const submit = () => {
+          const name = input.value.trim();
+          if (!name) return input.focus();
+          if (this.host.saveProfile(name)) this.renderChips();
+        };
+        ok.onclick = submit;
+        cancel.onclick = () => this.renderChips();
+        input.onkeydown = (e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") submit();
+          if (e.key === "Escape") this.renderChips();
+        };
+        form.append(input, ok, cancel);
+        add.replaceWith(form);
+        input.focus();
+      };
+      this.chips.append(add);
+    }
+  }
+  slider(label, min, max, value, unit, hint, onChange, get) {
     const wrap = el("div");
     const l = el("div", "ss-label");
     const v = el("span", void 0, `${value} ${unit}`);
@@ -859,6 +1033,7 @@ var Dashboard = class {
       onChange(Number(r.value));
     };
     wrap.append(l, r, el("div", "ss-note", hint));
+    if (get) this.advRefs.push({ range: r, value: v, unit, get });
     return wrap;
   }
   makeRow(id) {
@@ -918,7 +1093,48 @@ var Dashboard = class {
     relearn.title = "Forget what was learned, e.g. after a shout or a noise burst";
     relearn.onclick = () => this.host.resetUser(id);
     actions.append(resetTrim, relearn);
-    detail.append(tl, trimRange, el("div", "ss-note", "Keep this person a bit louder or quieter than everyone else."), actions);
+    const modeSeg = el("div", "ss-seg");
+    modeSeg.setAttribute("role", "group");
+    modeSeg.setAttribute("aria-label", "Mode");
+    const modeButtons = [];
+    const modes = [
+      ["auto", "Auto", "Balanced automatically"],
+      ["manual", "Manual", "A fixed volume you choose"],
+      ["silenced", "Mute", "Silent for this call (SoundSync only; Discord mute is separate)"]
+    ];
+    for (const [mode, text, title] of modes) {
+      const b = el("button", void 0, text);
+      b.type = "button";
+      b.title = title;
+      b.onclick = () => {
+        const v = this.host.views().find((x) => x.id === id);
+        this.host.setMode(id, mode, mode === "manual" ? Number(manualRange.value) : void 0);
+        if (v) this.applyMode(this.rows.get(id), mode);
+      };
+      modeButtons.push({ mode, b });
+      modeSeg.append(b);
+    }
+    const autoPart = el("div", "ss-detail-part");
+    autoPart.append(tl, trimRange, el("div", "ss-note", "Keep this person a bit louder or quieter than everyone else."), actions);
+    const manualPart = el("div", "ss-detail-part");
+    const ml = el("div", "ss-label");
+    const manualValue = el("span", void 0, "100%");
+    ml.append(el("span", void 0, "Volume"), manualValue);
+    const manualRange = el("input", "ss-range");
+    manualRange.type = "range";
+    manualRange.min = "0";
+    manualRange.max = String(MAX_VOLUME);
+    manualRange.step = "5";
+    manualRange.value = "100";
+    manualRange.setAttribute("aria-label", "Manual volume");
+    manualRange.oninput = () => {
+      manualValue.textContent = `${manualRange.value}%`;
+      this.host.setMode(id, "manual", Number(manualRange.value));
+    };
+    manualPart.append(ml, manualRange, el("div", "ss-note", "A fixed volume for this call; 100% is unchanged. Your Discord slider is not touched."));
+    const silencedPart = el("div", "ss-detail-part");
+    silencedPart.append(el("div", "ss-note", "Silent on your side for this call. Switch back to Auto or Manual to hear them again."));
+    detail.append(modeSeg, autoPart, manualPart, silencedPart);
     name.onclick = () => {
       this.openId = this.openId === id ? null : id;
       for (const [rid, r] of this.rows) {
@@ -928,12 +1144,54 @@ var Dashboard = class {
         r.name.parentElement?.setAttribute("aria-expanded", String(open));
       }
     };
-    return { row, detail, dot, name: label, trimTag, inMeter: inM, outMeter: outM, inBar, outBar, gain, auto, trimRange, trimValue, inDb: -120, outDb: -120 };
+    const refs = {
+      row,
+      detail,
+      dot,
+      name: label,
+      trimTag,
+      inMeter: inM,
+      outMeter: outM,
+      inBar,
+      outBar,
+      gain,
+      auto,
+      trimRange,
+      trimValue,
+      modeButtons,
+      autoPart,
+      manualPart,
+      silencedPart,
+      manualRange,
+      manualValue,
+      inDb: -120,
+      outDb: -120
+    };
+    this.applyMode(refs, "auto");
+    return refs;
+  }
+  applyMode(r, mode) {
+    for (const { mode: m, b } of r.modeButtons) b.setAttribute("aria-pressed", String(m === mode));
+    r.autoPart.style.display = mode === "auto" ? "" : "none";
+    r.manualPart.style.display = mode === "manual" ? "" : "none";
+    r.silencedPart.style.display = mode === "silenced" ? "" : "none";
   }
   /** Reflect settings changed elsewhere (the other view). Leaves a slider alone while it is being dragged. */
   syncControls() {
     const s = this.host.settings();
     for (const { id, b } of this.segButtons) b.setAttribute("aria-pressed", String(s.smoothing === id));
+    for (const a of this.advRefs) {
+      const want = a.get(s);
+      if (document.activeElement !== a.range && Number(a.range.value) !== want) {
+        a.range.value = String(want);
+        a.value.textContent = `${want} ${a.unit}`;
+      }
+    }
+    const active = activeProfile(s)?.name ?? null;
+    const shown = this.chips.querySelector(".ss-chip.on")?.firstChild?.textContent ?? null;
+    const editing = !!this.chips.querySelector("input");
+    if (!editing && (active !== shown || this.chips.childElementCount !== s.profiles.length + (s.profiles.length < MAX_PROFILES ? 1 : 0)))
+      this.renderChips();
     const pct = targetToPercent(s.targetDb);
     if (document.activeElement !== this.targetRange && percentToTarget(Number(this.targetRange.value)) !== s.targetDb) {
       this.targetRange.value = String(pct);
@@ -995,7 +1253,12 @@ var Dashboard = class {
       r.inMeter.setAttribute("aria-valuenow", String(Math.round(inPct)));
       r.outMeter.setAttribute("aria-valuenow", String(Math.round(outPct)));
       const showDb = v.status === "balancing" || v.status === "limit";
-      r.gain.textContent = showDb ? `${fmtDb(v.gainDb)} dB${v.status === "limit" ? " \xB7 max" : ""}` : STATUS_TEXT[v.status];
+      r.gain.textContent = v.status === "manual" && v.manualVolume !== null ? `${Math.round(v.manualVolume)}% fixed` : showDb ? `${fmtDb(v.gainDb)} dB${v.status === "limit" ? " \xB7 max" : ""}` : STATUS_TEXT[v.status];
+      this.applyMode(r, v.mode);
+      if (v.manualVolume !== null && document.activeElement !== r.manualRange) {
+        r.manualRange.value = String(Math.round(v.manualVolume));
+        r.manualValue.textContent = `${Math.round(v.manualVolume)}%`;
+      }
       r.gain.title = STATUS_HINT[v.status];
       r.gain.className = `ss-gain${showDb && v.gainDb > 0.5 ? " up" : showDb && v.gainDb < -0.5 ? " down" : ""}`;
       r.row.classList.toggle("ss-off", !controlled);
@@ -1020,6 +1283,7 @@ var Dashboard = class {
 // betterdiscord/src/voicebar.ts
 var CHECK_MS = 1e3;
 var BUTTON_ID = "soundsync-voicebar-button";
+var PIN_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 3a1 1 0 0 1 .7 1.7L15.4 6l2.6 4.4 1.3-.3a1 1 0 0 1 .9 1.7L16.4 15l4.3 4.3a1 1 0 0 1-1.4 1.4L15 16.4l-3.8 3.8a1 1 0 0 1-1.7-.9l.3-1.3L5.4 15.4 4.7 16.7A1 1 0 0 1 3 16l5-8.6L7.7 6A1 1 0 0 1 8 4.3 1 1 0 0 1 8.3 4h7.4z"/></svg>';
 function logo2() {
   const l = document.createElement("div");
   l.className = "ss-logo";
@@ -1033,6 +1297,10 @@ function logo2() {
 var VoiceBar = class {
   constructor(host) {
     this.host = host;
+    const ui = host.loadUi().panel ?? {};
+    this.pinned = ui.pinned === true;
+    const p = ui.pos;
+    if (p && Number.isFinite(p.left) && Number.isFinite(p.top)) this.pos = { left: p.left, top: p.top };
     this.timer = setInterval(() => this.sync(), CHECK_MS);
     this.sync();
   }
@@ -1041,6 +1309,8 @@ var VoiceBar = class {
   pop = null;
   dash = null;
   timer;
+  pinned = false;
+  pos = null;
   destroy() {
     clearInterval(this.timer);
     this.close();
@@ -1104,6 +1374,7 @@ var VoiceBar = class {
     this.dash.element.tabIndex = -1;
     pop.append(this.dash.element);
     pop.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.addHeaderControls(this.dash);
     document.body.append(pop);
     this.pop = pop;
     this.place();
@@ -1122,21 +1393,87 @@ var VoiceBar = class {
     if (hadFocus && this.button?.isConnected) this.button.focus();
     document.removeEventListener("mousedown", this.onOutside, true);
     document.removeEventListener("keydown", this.onKey, true);
+    this.endDrag();
+  }
+  saveUi() {
+    const ui = this.host.loadUi();
+    const panel = { pinned: this.pinned };
+    if (this.pos) panel.pos = this.pos;
+    this.host.saveUi({ ...ui, panel });
+  }
+  /** Pin button, and dragging by the header (double-click it to snap back to the button). */
+  addHeaderControls(dash) {
+    const pin = document.createElement("button");
+    pin.type = "button";
+    pin.className = "ss-headbtn";
+    pin.innerHTML = PIN_SVG;
+    const syncPin = () => {
+      pin.setAttribute("aria-pressed", String(this.pinned));
+      pin.title = this.pinned ? "Pinned: stays open when you click elsewhere" : "Pin: keep open when you click elsewhere";
+      pin.setAttribute("aria-label", pin.title);
+    };
+    syncPin();
+    pin.onclick = () => {
+      this.pinned = !this.pinned;
+      syncPin();
+      this.saveUi();
+    };
+    dash.head.append(pin);
+    dash.head.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("button,input,select,a,label")) return;
+      if (!this.pop) return;
+      e.preventDefault();
+      const r = this.pop.getBoundingClientRect();
+      this.drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      this.pop.classList.add("ss-dragging");
+      document.addEventListener("mousemove", this.onDragMove, true);
+      document.addEventListener("mouseup", this.onDragEnd, true);
+    });
+    dash.head.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button,input,select,a,label")) return;
+      this.pos = null;
+      this.saveUi();
+      this.place();
+    });
+    dash.head.title = "Drag to move. Double-click to put it back above the button.";
+  }
+  drag = null;
+  onDragMove = (e) => {
+    if (!this.drag || !this.pop) return;
+    this.pos = { left: e.clientX - this.drag.dx, top: e.clientY - this.drag.dy };
+    this.place();
+  };
+  onDragEnd = () => {
+    if (this.drag) this.saveUi();
+    this.endDrag();
+  };
+  endDrag() {
+    this.drag = null;
+    this.pop?.classList.remove("ss-dragging");
+    document.removeEventListener("mousemove", this.onDragMove, true);
+    document.removeEventListener("mouseup", this.onDragEnd, true);
   }
   onOutside = (e) => {
     const t = e.target;
-    if (this.pop?.contains(t) || this.button?.contains(t)) return;
+    if (this.pinned || this.pop?.contains(t) || this.button?.contains(t)) return;
     this.close();
   };
   onKey = (e) => {
-    if (e.key === "Escape") {
+    const t = e.target;
+    if (e.key === "Escape" && !(t instanceof HTMLInputElement && t.type === "text" && this.pop?.contains(t))) {
       e.stopPropagation();
       this.close();
     }
   };
-  /** Above the button, kept inside the window. */
+  /** Where the user dragged it, or above the button; always kept inside the window. */
   place() {
     if (!this.pop) return;
+    const w0 = this.pop.offsetWidth || 340;
+    if (this.pos) {
+      this.pop.style.left = `${Math.max(8, Math.min(window.innerWidth - w0 - 8, this.pos.left))}px`;
+      this.pop.style.top = `${Math.max(8, Math.min(window.innerHeight - 40, this.pos.top))}px`;
+      return;
+    }
     const r = this.button?.isConnected ? this.button.getBoundingClientRect() : new DOMRect(12, window.innerHeight - 120, 36, 36);
     const w = this.pop.offsetWidth || 340;
     const h = this.pop.offsetHeight || 400;
@@ -1436,6 +1773,21 @@ var SoundSyncPlugin = class {
       this.update({ trims });
     },
     setAuto: (id, on) => this.setAuto(id, on),
+    setMode: (id, mode, vol) => this.update(modePatch(this.ctl.current, id, mode, vol)),
+    applyProfile: (p) => {
+      this.update(profilePatch(p));
+      BdApi.UI.showToast(`SoundSync profile: ${p.name}`);
+    },
+    saveProfile: (name) => {
+      const profiles = saveProfileAs(this.ctl.current, name);
+      if (!profiles) {
+        BdApi.UI.showToast(`You can keep up to ${MAX_PROFILES} profiles. Delete one first.`, { type: "warning" });
+        return false;
+      }
+      this.update({ profiles });
+      return true;
+    },
+    deleteProfile: (name) => this.update({ profiles: deleteProfileNamed(this.ctl.current, name) }),
     loadUi: () => BdApi.Data.load(NAME, "ui") ?? {},
     saveUi: (data) => BdApi.Data.save(NAME, "ui", data),
     track: (d) => {

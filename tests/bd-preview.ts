@@ -1,6 +1,6 @@
 // Dev-only preview of the BetterDiscord dashboard with simulated participants.
 // Build: npx esbuild tests/bd-preview.ts --bundle --outfile=dist/bd-preview.js
-import { DesktopController, type UserView } from '../betterdiscord/src/core';
+import { DesktopController, deleteProfileNamed, modePatch, profilePatch, saveProfileAs, type UserView } from '../betterdiscord/src/core';
 import { CSS, Dashboard, type DashboardHost } from '../betterdiscord/src/ui';
 
 const style = document.createElement('style');
@@ -46,6 +46,14 @@ const host: DashboardHost = {
     else set.add(id);
     ctl.setSettings({ excluded: [...set] });
   },
+  setMode: (id, mode, vol) => ctl.setSettings(modePatch(ctl.current, id, mode, vol)),
+  applyProfile: (p) => ctl.setSettings(profilePatch(p)),
+  saveProfile: (name) => {
+    const profiles = saveProfileAs(ctl.current, name);
+    if (profiles) ctl.setSettings({ profiles });
+    return !!profiles;
+  },
+  deleteProfile: (name) => ctl.setSettings({ profiles: deleteProfileNamed(ctl.current, name) }),
   loadUi: () => ui,
   saveUi: (d) => (ui = d),
   track: () => () => {},

@@ -4,7 +4,19 @@
 // Plain DOM, no framework. Rows are updated in place so controls keep focus.
 // Colors follow Discord's theme variables, with SoundSync's own palette as fallback.
 
-import { SMOOTHING, TRIM_RANGE_DB, type DesktopSettings, type SmoothingId, type UserStatus, type UserView } from './core';
+import {
+  MAX_PROFILES,
+  MAX_VOLUME,
+  SMOOTHING,
+  TRIM_RANGE_DB,
+  activeProfile,
+  type DesktopSettings,
+  type Profile,
+  type SmoothingId,
+  type UserMode,
+  type UserStatus,
+  type UserView,
+} from './core';
 
 export interface DashboardHost {
   settings(): Readonly<DesktopSettings>;
@@ -16,6 +28,12 @@ export interface DashboardHost {
   resetUser(id: string): void;
   setTrim(id: string, db: number): void;
   setAuto(id: string, on: boolean): void;
+  /** Auto (normalized), a fixed manual volume, or silenced by SoundSync. */
+  setMode(id: string, mode: UserMode, manualVolume?: number): void;
+  applyProfile(p: Profile): void;
+  /** Returns false if the profile could not be saved (list full). */
+  saveProfile(name: string): boolean;
+  deleteProfile(name: string): void;
   /** Small UI state that outlives the panel (e.g. "hint seen"). */
   loadUi(): Record<string, unknown>;
   saveUi(data: Record<string, unknown>): void;
@@ -55,6 +73,8 @@ const STATUS_TEXT: Record<UserStatus, string> = {
   off: 'off',
   excluded: 'excluded',
   muted: 'muted',
+  manual: '',
+  silenced: 'silenced',
 };
 const STATUS_HINT: Record<UserStatus, string> = {
   balancing: 'Being balanced',
@@ -63,6 +83,8 @@ const STATUS_HINT: Record<UserStatus, string> = {
   off: 'SoundSync is off: Discord volume in use',
   excluded: 'Auto-balance is off for this person: Discord volume in use',
   muted: 'Muted in Discord: left alone',
+  manual: 'Fixed volume set by you (click the name to change)',
+  silenced: 'Silenced by SoundSync for this call (click the name to change)',
 };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -130,6 +152,7 @@ export const CSS = `
 .ss-colhead span:nth-child(3){text-align:right}
 .ss-detail{display:none;flex-direction:column;gap:8px;margin:0 8px 6px;padding:10px 12px;border-radius:8px;background:var(--ss-bg2);border:1px solid var(--ss-line)}
 .ss-detail.ss-show{display:flex}
+.ss-detail-part{display:flex;flex-direction:column;gap:8px}
 .ss-detail-actions{display:flex;gap:8px;flex-wrap:wrap}
 .ss-empty{color:var(--ss-muted);padding:14px 8px;text-align:center}
 .ss-legend{display:flex;gap:12px;color:var(--ss-muted);font-size:11px;align-items:center}
@@ -153,6 +176,23 @@ export const CSS = `
 .ss-vbtn.ss-active::after{content:'';position:absolute;right:3px;top:3px;width:6px;height:6px;border-radius:50%;background:#34d399;box-shadow:0 0 0 2px var(--background-secondary-alt,#232428)}
 .ss-vbtn.ss-floating{position:fixed;left:12px;bottom:120px;z-index:1000;width:36px;height:36px;border-radius:10px;background:#11141c;border:1px solid #292d38}
 .ss-pop{position:fixed;z-index:1001}
+.ss-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ss-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--ss-line);background:var(--ss-bg2);color:var(--ss-text2);
+  border-radius:999px;padding:3px 10px;cursor:pointer;font:inherit;font-size:12px}
+.ss-chip:hover{border-color:var(--ss-accent)}
+.ss-chip.on{background:var(--ss-accent);border-color:var(--ss-accent);color:#fff}
+.ss-chip .ss-x{opacity:0;border:0;background:none;color:inherit;cursor:pointer;padding:0 0 0 2px;font-size:13px;line-height:1}
+.ss-chip:hover .ss-x,.ss-chip .ss-x:focus-visible{opacity:.8}
+.ss-chip.ss-add{border-style:dashed}
+.ss-save{display:flex;gap:6px}
+.ss-save input{flex:1;min-width:0;background:var(--ss-bg2);border:1px solid var(--ss-line);border-radius:8px;color:var(--ss-text);padding:4px 8px;font:inherit;font-size:12px}
+.ss-headbtn{border:0;background:none;color:var(--ss-muted);cursor:pointer;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;flex:none;padding:0}
+.ss-headbtn:hover{background:var(--ss-surface);color:var(--ss-text)}
+.ss-headbtn[aria-pressed=true]{color:var(--ss-accent)}
+.ss-headbtn svg{width:16px;height:16px}
+.ss-compact .ss-head{cursor:grab;user-select:none}
+.ss-dragging .ss-head{cursor:grabbing}
+.ss-detail .ss-seg button{padding:3px 0;font-size:12px}
 @media (prefers-reduced-motion:reduce){.ss-switch,.ss-switch::after{transition:none}}
 `;
 
@@ -196,6 +236,12 @@ interface RowRefs {
   auto: HTMLButtonElement;
   trimRange: HTMLInputElement;
   trimValue: HTMLElement;
+  modeButtons: { mode: UserMode; b: HTMLButtonElement }[];
+  autoPart: HTMLElement;
+  manualPart: HTMLElement;
+  silencedPart: HTMLElement;
+  manualRange: HTMLInputElement;
+  manualValue: HTMLElement;
   inDb: number;
   outDb: number;
 }
@@ -228,6 +274,10 @@ export class Dashboard {
   /** True while the pointer is over the list: keep the order still so clicks land where aimed. */
   private hovering = false;
   private untrack: () => void;
+  /** Header row: the floating panel adds its pin button here and uses it as a drag handle. */
+  head!: HTMLElement;
+  private chips!: HTMLElement;
+  private advRefs: { range: HTMLInputElement; value: HTMLElement; unit: string; get: (s: DesktopSettings) => number }[] = [];
 
   constructor(private host: DashboardHost, private mode: DashboardMode) {
     this.element = this.build();
@@ -255,6 +305,7 @@ export class Dashboard {
 
     // Header: logo, name, status, power.
     const head = el('div', 'ss-head');
+    this.head = head;
     const titles = el('div', 'ss-grow');
     titles.append(el('div', 'ss-title', 'SoundSync'));
     this.sub = el('div', 'ss-sub');
@@ -317,6 +368,14 @@ export class Dashboard {
     target.append(tl, tr);
     root.append(target);
 
+    // Quick profiles.
+    const profiles = el('div');
+    profiles.append(el('div', 'ss-label', 'Profiles'));
+    this.chips = el('div', 'ss-chips');
+    profiles.append(this.chips);
+    root.append(profiles);
+    this.renderChips();
+
     // Reaction speed.
     const speed = el('div');
     speed.append(el('div', 'ss-label', 'Reaction speed'));
@@ -347,6 +406,8 @@ export class Dashboard {
     this.empty = el('div', 'ss-empty', 'Join a voice channel to see who is in the call.');
     root.append(colhead, this.list, this.empty);
 
+    if (this.mode === 'compact') root.append(this.advanced());
+
     if (this.mode === 'page') {
       const legend = el('div', 'ss-legend');
       const a = el('span');
@@ -356,19 +417,7 @@ export class Dashboard {
       legend.append(a, b, el('span', undefined, 'Click a name for personal settings.'));
       root.append(legend);
 
-      const adv = el('details', 'ss-details');
-      adv.append(el('summary', undefined, 'Advanced'));
-      const body = el('div');
-      body.append(
-        this.slider('Max boost', 0, 6, s.maxBoostDb, 'dB', 'Discord allows up to +6 dB per person.', (v) => this.host.update({ maxBoostDb: v })),
-        this.slider('Max cut', 0, 30, s.maxCutDb, 'dB', 'How far a loud person can be turned down.', (v) => this.host.update({ maxCutDb: v })),
-      );
-      const reset = el('button', 'ss-btn', 'Reset learned levels');
-      reset.type = 'button';
-      reset.onclick = () => this.host.resetLearning();
-      body.append(reset);
-      adv.append(body);
-      root.append(adv);
+      root.append(this.advanced());
 
       root.append(
         el(
@@ -381,7 +430,94 @@ export class Dashboard {
     return root;
   }
 
-  private slider(label: string, min: number, max: number, value: number, unit: string, hint: string, onChange: (v: number) => void) {
+  private advanced(): HTMLElement {
+    const s = this.host.settings();
+    const adv = el('details', 'ss-details');
+    adv.append(el('summary', undefined, this.mode === 'page' ? 'Advanced' : 'More settings'));
+    const body = el('div');
+    body.append(
+      this.slider('Max boost', 0, 6, s.maxBoostDb, 'dB', 'Discord allows up to +6 dB per person.', (v) => this.host.update({ maxBoostDb: v }), (x) => x.maxBoostDb),
+      this.slider('Max cut', 0, 30, s.maxCutDb, 'dB', 'How far a loud person can be turned down.', (v) => this.host.update({ maxCutDb: v }), (x) => x.maxCutDb),
+    );
+    const reset = el('button', 'ss-btn', 'Reset learned levels');
+    reset.type = 'button';
+    reset.title = 'Forget what was learned about everyone; SoundSync relearns as people talk';
+    reset.onclick = () => this.host.resetLearning();
+    body.append(reset);
+    adv.append(body);
+    return adv;
+  }
+
+  private renderChips(): void {
+    const s = this.host.settings();
+    const active = activeProfile(s);
+    this.chips.replaceChildren();
+    for (const p of s.profiles) {
+      const chip = el('button', `ss-chip${p === active ? ' on' : ''}`);
+      chip.type = 'button';
+      chip.title = `Target ${targetToPercent(p.targetDb)}%, ${SMOOTHING[p.smoothing].label}, boost ${p.maxBoostDb} dB, cut ${p.maxCutDb} dB`;
+      chip.setAttribute('aria-pressed', String(p === active));
+      chip.append(p.name);
+      const x = el('span', 'ss-x', '×');
+      x.setAttribute('role', 'button');
+      x.setAttribute('aria-label', `Delete profile ${p.name}`);
+      x.title = 'Delete profile';
+      x.onclick = (e) => {
+        e.stopPropagation();
+        this.host.deleteProfile(p.name);
+        this.renderChips();
+      };
+      chip.append(x);
+      chip.onclick = () => {
+        this.host.applyProfile(p);
+        this.renderChips();
+        this.syncControls();
+      };
+      this.chips.append(chip);
+    }
+    if (s.profiles.length < MAX_PROFILES) {
+      const add = el('button', 'ss-chip ss-add', '+ Save current');
+      add.type = 'button';
+      add.title = 'Save the current target, reaction speed and limits as a profile';
+      add.onclick = () => {
+        const form = el('div', 'ss-save');
+        const input = el('input');
+        input.placeholder = 'Profile name';
+        input.maxLength = 24;
+        const ok = el('button', 'ss-btn', 'Save');
+        ok.type = 'button';
+        const cancel = el('button', 'ss-btn', 'Cancel');
+        cancel.type = 'button';
+        const submit = () => {
+          const name = input.value.trim();
+          if (!name) return input.focus();
+          if (this.host.saveProfile(name)) this.renderChips();
+        };
+        ok.onclick = submit;
+        cancel.onclick = () => this.renderChips();
+        input.onkeydown = (e) => {
+          e.stopPropagation(); // keep Discord's own shortcuts out while typing
+          if (e.key === 'Enter') submit();
+          if (e.key === 'Escape') this.renderChips();
+        };
+        form.append(input, ok, cancel);
+        add.replaceWith(form);
+        input.focus();
+      };
+      this.chips.append(add);
+    }
+  }
+
+  private slider(
+    label: string,
+    min: number,
+    max: number,
+    value: number,
+    unit: string,
+    hint: string,
+    onChange: (v: number) => void,
+    get?: (s: DesktopSettings) => number,
+  ) {
     const wrap = el('div');
     const l = el('div', 'ss-label');
     const v = el('span', undefined, `${value} ${unit}`);
@@ -398,6 +534,7 @@ export class Dashboard {
       onChange(Number(r.value));
     };
     wrap.append(l, r, el('div', 'ss-note', hint));
+    if (get) this.advRefs.push({ range: r, value: v, unit, get });
     return wrap;
   }
 
@@ -460,7 +597,54 @@ export class Dashboard {
     relearn.title = 'Forget what was learned, e.g. after a shout or a noise burst';
     relearn.onclick = () => this.host.resetUser(id);
     actions.append(resetTrim, relearn);
-    detail.append(tl, trimRange, el('div', 'ss-note', 'Keep this person a bit louder or quieter than everyone else.'), actions);
+
+    // Mode: Auto (balanced) / Manual (fixed volume) / Mute (silenced by SoundSync).
+    const modeSeg = el('div', 'ss-seg');
+    modeSeg.setAttribute('role', 'group');
+    modeSeg.setAttribute('aria-label', 'Mode');
+    const modeButtons: { mode: UserMode; b: HTMLButtonElement }[] = [];
+    const modes: [UserMode, string, string][] = [
+      ['auto', 'Auto', 'Balanced automatically'],
+      ['manual', 'Manual', 'A fixed volume you choose'],
+      ['silenced', 'Mute', 'Silent for this call (SoundSync only; Discord mute is separate)'],
+    ];
+    for (const [mode, text, title] of modes) {
+      const b = el('button', undefined, text);
+      b.type = 'button';
+      b.title = title;
+      b.onclick = () => {
+        const v = this.host.views().find((x) => x.id === id);
+        this.host.setMode(id, mode, mode === 'manual' ? Number(manualRange.value) : undefined);
+        if (v) this.applyMode(this.rows.get(id)!, mode);
+      };
+      modeButtons.push({ mode, b });
+      modeSeg.append(b);
+    }
+
+    const autoPart = el('div', 'ss-detail-part');
+    autoPart.append(tl, trimRange, el('div', 'ss-note', 'Keep this person a bit louder or quieter than everyone else.'), actions);
+
+    const manualPart = el('div', 'ss-detail-part');
+    const ml = el('div', 'ss-label');
+    const manualValue = el('span', undefined, '100%');
+    ml.append(el('span', undefined, 'Volume'), manualValue);
+    const manualRange = el('input', 'ss-range');
+    manualRange.type = 'range';
+    manualRange.min = '0';
+    manualRange.max = String(MAX_VOLUME);
+    manualRange.step = '5';
+    manualRange.value = '100';
+    manualRange.setAttribute('aria-label', 'Manual volume');
+    manualRange.oninput = () => {
+      manualValue.textContent = `${manualRange.value}%`;
+      this.host.setMode(id, 'manual', Number(manualRange.value));
+    };
+    manualPart.append(ml, manualRange, el('div', 'ss-note', 'A fixed volume for this call; 100% is unchanged. Your Discord slider is not touched.'));
+
+    const silencedPart = el('div', 'ss-detail-part');
+    silencedPart.append(el('div', 'ss-note', 'Silent on your side for this call. Switch back to Auto or Manual to hear them again.'));
+
+    detail.append(modeSeg, autoPart, manualPart, silencedPart);
 
     name.onclick = () => {
       this.openId = this.openId === id ? null : id;
@@ -472,13 +656,37 @@ export class Dashboard {
       }
     };
 
-    return { row, detail, dot, name: label, trimTag, inMeter: inM, outMeter: outM, inBar, outBar, gain, auto, trimRange, trimValue, inDb: -120, outDb: -120 };
+    const refs: RowRefs = {
+      row, detail, dot, name: label, trimTag, inMeter: inM, outMeter: outM, inBar, outBar, gain, auto, trimRange, trimValue,
+      modeButtons, autoPart, manualPart, silencedPart, manualRange, manualValue, inDb: -120, outDb: -120,
+    };
+    this.applyMode(refs, 'auto');
+    return refs;
+  }
+
+  private applyMode(r: RowRefs, mode: UserMode): void {
+    for (const { mode: m, b } of r.modeButtons) b.setAttribute('aria-pressed', String(m === mode));
+    r.autoPart.style.display = mode === 'auto' ? '' : 'none';
+    r.manualPart.style.display = mode === 'manual' ? '' : 'none';
+    r.silencedPart.style.display = mode === 'silenced' ? '' : 'none';
   }
 
   /** Reflect settings changed elsewhere (the other view). Leaves a slider alone while it is being dragged. */
   private syncControls(): void {
     const s = this.host.settings();
     for (const { id, b } of this.segButtons) b.setAttribute('aria-pressed', String(s.smoothing === id));
+    for (const a of this.advRefs) {
+      const want = a.get(s);
+      if (document.activeElement !== a.range && Number(a.range.value) !== want) {
+        a.range.value = String(want);
+        a.value.textContent = `${want} ${a.unit}`;
+      }
+    }
+    const active = activeProfile(s)?.name ?? null;
+    const shown = this.chips.querySelector('.ss-chip.on')?.firstChild?.textContent ?? null;
+    const editing = !!this.chips.querySelector('input');
+    if (!editing && (active !== shown || this.chips.childElementCount !== s.profiles.length + (s.profiles.length < MAX_PROFILES ? 1 : 0)))
+      this.renderChips();
     const pct = targetToPercent(s.targetDb);
     if (document.activeElement !== this.targetRange && percentToTarget(Number(this.targetRange.value)) !== s.targetDb) {
       this.targetRange.value = String(pct);
@@ -551,7 +759,17 @@ export class Dashboard {
       r.outMeter.setAttribute('aria-valuenow', String(Math.round(outPct)));
 
       const showDb = v.status === 'balancing' || v.status === 'limit';
-      r.gain.textContent = showDb ? `${fmtDb(v.gainDb)} dB${v.status === 'limit' ? ' · max' : ''}` : STATUS_TEXT[v.status];
+      r.gain.textContent =
+        v.status === 'manual' && v.manualVolume !== null
+          ? `${Math.round(v.manualVolume)}% fixed`
+          : showDb
+            ? `${fmtDb(v.gainDb)} dB${v.status === 'limit' ? ' · max' : ''}`
+            : STATUS_TEXT[v.status];
+      this.applyMode(r, v.mode);
+      if (v.manualVolume !== null && document.activeElement !== r.manualRange) {
+        r.manualRange.value = String(Math.round(v.manualVolume));
+        r.manualValue.textContent = `${Math.round(v.manualVolume)}%`;
+      }
       r.gain.title = STATUS_HINT[v.status];
       r.gain.className = `ss-gain${showDb && v.gainDb > 0.5 ? ' up' : showDb && v.gainDb < -0.5 ? ' down' : ''}`;
       r.row.classList.toggle('ss-off', !controlled);

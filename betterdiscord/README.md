@@ -22,13 +22,21 @@ as a [BetterDiscord](https://betterdiscord.app) plugin.
   reaction speed and everyone in the call (people who are talking move to the top):
   incoming level, what you hear, the correction or the reason there is none
   (learning…, at max, excluded, muted), and an **Auto** switch per person.
-  Escape or a click outside closes it. A green dot on the button means it is
+  Escape or a click outside closes it, unless you **pin** it (pin icon). Drag the
+  panel by its header to move it; it remembers where you put it (double-click the
+  header to put it back above the button). A green dot on the button means it is
   currently balancing someone.
-- **Per person:** click a name for a personal target (a bit louder or quieter than
-  everyone else, ±6 dB) and "Relearn this person". Right-click someone in Discord
-  for a quick **SoundSync auto-balance** switch.
+- **Profiles:** one click switches target, reaction speed and limits together
+  (Gaming, Chill, Movie night). "+ Save current" stores your own (up to 8); × deletes.
+- **Per person:** click a name and pick a mode:
+  - **Auto:** balanced, with an optional personal target (±6 dB) and "Relearn this person".
+  - **Manual:** a fixed volume you choose (0–200%), not balanced.
+  - **Mute:** silent on your side for this call (Discord's own mute is separate).
+
+  Right-click someone in Discord for a quick **SoundSync auto-balance** switch.
 - **Full settings:** the gear icon next to SoundSync in the plugin list opens the same
-  dashboard with stats and the **Advanced** section (max boost, max cut, reset).
+  dashboard with stats. Max boost, max cut and "Reset learned levels" are under
+  **Advanced** (or **More settings** in the call panel).
 
 ## How it works
 

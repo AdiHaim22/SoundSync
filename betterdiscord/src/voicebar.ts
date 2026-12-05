@@ -7,6 +7,14 @@ import { Dashboard, type DashboardHost } from './ui';
 
 const CHECK_MS = 1000;
 const BUTTON_ID = 'soundsync-voicebar-button';
+const PIN_SVG =
+  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 3a1 1 0 0 1 .7 1.7L15.4 6l2.6 4.4 1.3-.3a1 1 0 0 1 .9 1.7L16.4 15l4.3 4.3a1 1 0 0 1-1.4 1.4L15 16.4l-3.8 3.8a1 1 0 0 1-1.7-.9l.3-1.3L5.4 15.4 4.7 16.7A1 1 0 0 1 3 16l5-8.6L7.7 6A1 1 0 0 1 8 4.3 1 1 0 0 1 8.3 4h7.4z"/></svg>';
+
+interface PanelUi {
+  pinned?: boolean;
+  /** Where the user dragged the panel, as window coordinates; absent = above the button. */
+  pos?: { left: number; top: number };
+}
 
 function logo(): HTMLElement {
   const l = document.createElement('div');
@@ -24,8 +32,14 @@ export class VoiceBar {
   private pop: HTMLElement | null = null;
   private dash: Dashboard | null = null;
   private timer: ReturnType<typeof setInterval>;
+  private pinned = false;
+  private pos: { left: number; top: number } | null = null;
 
   constructor(private host: DashboardHost) {
+    const ui = (host.loadUi().panel ?? {}) as PanelUi;
+    this.pinned = ui.pinned === true;
+    const p = ui.pos;
+    if (p && Number.isFinite(p.left) && Number.isFinite(p.top)) this.pos = { left: p.left, top: p.top };
     this.timer = setInterval(() => this.sync(), CHECK_MS);
     this.sync();
   }
@@ -98,6 +112,7 @@ export class VoiceBar {
     this.dash.element.tabIndex = -1;
     pop.append(this.dash.element);
     pop.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.addHeaderControls(this.dash);
     document.body.append(pop);
     this.pop = pop;
     this.place();
@@ -117,24 +132,98 @@ export class VoiceBar {
     if (hadFocus && this.button?.isConnected) this.button.focus();
     document.removeEventListener('mousedown', this.onOutside, true);
     document.removeEventListener('keydown', this.onKey, true);
+    this.endDrag();
+  }
+
+  private saveUi(): void {
+    const ui = this.host.loadUi();
+    const panel: PanelUi = { pinned: this.pinned };
+    if (this.pos) panel.pos = this.pos;
+    this.host.saveUi({ ...ui, panel });
+  }
+
+  /** Pin button, and dragging by the header (double-click it to snap back to the button). */
+  private addHeaderControls(dash: Dashboard): void {
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'ss-headbtn';
+    pin.innerHTML = PIN_SVG;
+    const syncPin = () => {
+      pin.setAttribute('aria-pressed', String(this.pinned));
+      pin.title = this.pinned ? 'Pinned: stays open when you click elsewhere' : 'Pin: keep open when you click elsewhere';
+      pin.setAttribute('aria-label', pin.title);
+    };
+    syncPin();
+    pin.onclick = () => {
+      this.pinned = !this.pinned;
+      syncPin();
+      this.saveUi();
+    };
+    dash.head.append(pin);
+
+    dash.head.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('button,input,select,a,label')) return;
+      if (!this.pop) return;
+      e.preventDefault();
+      const r = this.pop.getBoundingClientRect();
+      this.drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      this.pop.classList.add('ss-dragging');
+      document.addEventListener('mousemove', this.onDragMove, true);
+      document.addEventListener('mouseup', this.onDragEnd, true);
+    });
+    dash.head.addEventListener('dblclick', (e) => {
+      if ((e.target as HTMLElement).closest('button,input,select,a,label')) return;
+      this.pos = null;
+      this.saveUi();
+      this.place();
+    });
+    dash.head.title = 'Drag to move. Double-click to put it back above the button.';
+  }
+
+  private drag: { dx: number; dy: number } | null = null;
+
+  private onDragMove = (e: MouseEvent) => {
+    if (!this.drag || !this.pop) return;
+    this.pos = { left: e.clientX - this.drag.dx, top: e.clientY - this.drag.dy };
+    this.place();
+  };
+
+  private onDragEnd = () => {
+    if (this.drag) this.saveUi();
+    this.endDrag();
+  };
+
+  private endDrag(): void {
+    this.drag = null;
+    this.pop?.classList.remove('ss-dragging');
+    document.removeEventListener('mousemove', this.onDragMove, true);
+    document.removeEventListener('mouseup', this.onDragEnd, true);
   }
 
   private onOutside = (e: MouseEvent) => {
     const t = e.target as Node;
-    if (this.pop?.contains(t) || this.button?.contains(t)) return;
+    if (this.pinned || this.pop?.contains(t) || this.button?.contains(t)) return;
     this.close();
   };
 
   private onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
+    // Escape inside a text field (e.g. naming a profile) belongs to that field.
+    const t = e.target as HTMLElement | null;
+    if (e.key === 'Escape' && !(t instanceof HTMLInputElement && t.type === 'text' && this.pop?.contains(t))) {
       e.stopPropagation();
       this.close();
     }
   };
 
-  /** Above the button, kept inside the window. */
+  /** Where the user dragged it, or above the button; always kept inside the window. */
   private place(): void {
     if (!this.pop) return;
+    const w0 = this.pop.offsetWidth || 340;
+    if (this.pos) {
+      this.pop.style.left = `${Math.max(8, Math.min(window.innerWidth - w0 - 8, this.pos.left))}px`;
+      this.pop.style.top = `${Math.max(8, Math.min(window.innerHeight - 40, this.pos.top))}px`;
+      return;
+    }
     const r = this.button?.isConnected ? this.button.getBoundingClientRect() : new DOMRect(12, window.innerHeight - 120, 36, 36);
     const w = this.pop.offsetWidth || 340;
     const h = this.pop.offsetHeight || 400;

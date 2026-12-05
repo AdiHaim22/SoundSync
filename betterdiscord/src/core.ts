@@ -31,11 +31,39 @@ export interface DesktopSettings {
   excluded: string[];
   /** Personal target offset per user ID, in dB (louder or quieter than everyone else). */
   trims: Record<string, number>;
+  /** Fixed volume per user ID (Discord units, 100 = unchanged), instead of automatic. */
+  manual: Record<string, number>;
+  /** User IDs silenced by SoundSync (volume 0 on the call; Discord's own mute is untouched). */
+  silenced: string[];
+  /** Saved quick setups. */
+  profiles: Profile[];
   /** audioLevel includes the volume we set (false on Discord desktop as of 2026-12). */
   levelIsPostVolume: boolean;
 }
 
 export type SmoothingId = 'smooth' | 'normal' | 'fast';
+
+export interface Profile {
+  name: string;
+  targetDb: number;
+  smoothing: SmoothingId;
+  maxBoostDb: number;
+  maxCutDb: number;
+}
+
+export const DEFAULT_PROFILES: Profile[] = [
+  { name: 'Gaming', targetDb: -10, smoothing: 'fast', maxBoostDb: 6, maxCutDb: 15 },
+  { name: 'Chill', targetDb: -14, smoothing: 'smooth', maxBoostDb: 6, maxCutDb: 12 },
+  { name: 'Movie night', targetDb: -18, smoothing: 'smooth', maxBoostDb: 4, maxCutDb: 18 },
+];
+export const MAX_PROFILES = 8;
+
+/** The profile whose values match the current settings, if any. */
+export function activeProfile(s: DesktopSettings): Profile | undefined {
+  return s.profiles.find(
+    (p) => p.targetDb === s.targetDb && p.smoothing === s.smoothing && p.maxBoostDb === s.maxBoostDb && p.maxCutDb === s.maxCutDb,
+  );
+}
 
 /**
  * audioLevel is a peak-like value sampled every ~100 ms, much noisier than the
@@ -55,6 +83,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   smoothing: 'normal',
   excluded: [],
   trims: {},
+  manual: {},
+  silenced: [],
+  profiles: DEFAULT_PROFILES,
   levelIsPostVolume: false,
 };
 
@@ -76,14 +107,40 @@ export function sanitizeDesktopSettings(raw: unknown): DesktopSettings {
       if (SNOWFLAKE.test(id) && t !== 0) trims[id] = t;
     }
   }
+  const manual: Record<string, number> = {};
+  if (r.manual && typeof r.manual === 'object') {
+    for (const [id, v] of Object.entries(r.manual as Record<string, unknown>)) {
+      if (SNOWFLAKE.test(id) && typeof v === 'number' && Number.isFinite(v)) manual[id] = clampNum(v, 0, MAX_VOLUME, 100);
+    }
+  }
+  const ids = (v: unknown) =>
+    Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && SNOWFLAKE.test(x)))] : [];
+  const smoothingOf = (v: unknown, fallback: SmoothingId): SmoothingId =>
+    typeof v === 'string' && v in SMOOTHING ? (v as SmoothingId) : fallback;
+  let profiles: Profile[] = d.profiles;
+  if (Array.isArray(r.profiles)) {
+    profiles = r.profiles
+      .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && typeof (p as { name?: unknown }).name === 'string')
+      .slice(0, MAX_PROFILES)
+      .map((p) => ({
+        name: String(p.name).trim().slice(0, 24) || 'Profile',
+        targetDb: clampNum(p.targetDb, TARGET_RANGE_DB.min, TARGET_RANGE_DB.max, d.targetDb),
+        smoothing: smoothingOf(p.smoothing, d.smoothing),
+        maxBoostDb: clampNum(p.maxBoostDb, 0, 6, d.maxBoostDb),
+        maxCutDb: clampNum(p.maxCutDb, 0, 30, d.maxCutDb),
+      }));
+  }
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : d.enabled,
     targetDb: clampNum(r.targetDb, TARGET_RANGE_DB.min, TARGET_RANGE_DB.max, d.targetDb),
     maxBoostDb: clampNum(r.maxBoostDb, 0, 6, d.maxBoostDb),
     maxCutDb: clampNum(r.maxCutDb, 0, 30, d.maxCutDb),
-    smoothing: typeof r.smoothing === 'string' && r.smoothing in SMOOTHING ? (r.smoothing as SmoothingId) : d.smoothing,
-    excluded: Array.isArray(r.excluded) ? [...new Set(r.excluded.filter((x): x is string => typeof x === 'string' && SNOWFLAKE.test(x)))] : [],
+    smoothing: smoothingOf(r.smoothing, d.smoothing),
+    excluded: ids(r.excluded),
     trims,
+    manual,
+    silenced: ids(r.silenced),
+    profiles,
     levelIsPostVolume: d.levelIsPostVolume,
   };
 }
@@ -105,7 +162,60 @@ export interface UserReading {
 }
 
 /** Why a row is (or isn't) being corrected, for the UI. */
-export type UserStatus = 'balancing' | 'learning' | 'limit' | 'off' | 'excluded' | 'muted';
+export type UserStatus = 'balancing' | 'learning' | 'limit' | 'off' | 'excluded' | 'muted' | 'manual' | 'silenced';
+
+/** How SoundSync treats one person. */
+export type UserMode = 'auto' | 'manual' | 'silenced';
+
+export function userMode(s: DesktopSettings, id: string): UserMode {
+  if (s.silenced.includes(id)) return 'silenced';
+  if (id in s.manual) return 'manual';
+  return 'auto';
+}
+
+/**
+ * Settings patch that puts one user in a mode. Muting keeps a manual volume, so
+ * unmuting back to Manual restores it; Auto clears both.
+ */
+export function modePatch(s: DesktopSettings, id: string, mode: UserMode, manualVolume?: number): Partial<DesktopSettings> {
+  const manual = { ...s.manual };
+  const silenced = new Set(s.silenced);
+  if (mode === 'auto') {
+    delete manual[id];
+    silenced.delete(id);
+  } else if (mode === 'manual') {
+    const v = manualVolume ?? manual[id] ?? UNITY_VOLUME;
+    manual[id] = Math.max(0, Math.min(MAX_VOLUME, Math.round(Number.isFinite(v) ? v : UNITY_VOLUME)));
+    silenced.delete(id);
+  } else {
+    silenced.add(id);
+  }
+  return { manual, silenced: [...silenced] };
+}
+
+/** The settings a profile sets. */
+export function profilePatch(p: Profile): Partial<DesktopSettings> {
+  return { targetDb: p.targetDb, smoothing: p.smoothing, maxBoostDb: p.maxBoostDb, maxCutDb: p.maxCutDb };
+}
+
+/**
+ * Profiles after saving the current settings under `name` (replacing a profile
+ * with the same name, case-insensitive). Returns null if the name is empty or
+ * the list is full.
+ */
+export function saveProfileAs(s: DesktopSettings, name: string): Profile[] | null {
+  const n = name.trim().slice(0, 24);
+  if (!n) return null;
+  const p: Profile = { name: n, targetDb: s.targetDb, smoothing: s.smoothing, maxBoostDb: s.maxBoostDb, maxCutDb: s.maxCutDb };
+  const i = s.profiles.findIndex((x) => x.name.toLowerCase() === n.toLowerCase());
+  if (i >= 0) return s.profiles.map((x, j) => (j === i ? p : x));
+  if (s.profiles.length >= MAX_PROFILES) return null;
+  return [...s.profiles, p];
+}
+
+export function deleteProfileNamed(s: DesktopSettings, name: string): Profile[] {
+  return s.profiles.filter((p) => p.name !== name);
+}
 
 export interface UserView {
   id: string;
@@ -121,6 +231,9 @@ export interface UserView {
   status: UserStatus;
   /** Personal target offset, dB. */
   trimDb: number;
+  mode: UserMode;
+  /** Fixed volume when mode is 'manual' (Discord units). */
+  manualVolume: number | null;
 }
 
 export interface StepResult {
@@ -249,10 +362,14 @@ export class DesktopController {
       const st = this.normalizer.state(r.id);
       const speaking = st?.active ?? false;
 
+      const mode = userMode(s, r.id);
       const control = s.enabled && !isExcluded && !r.muted;
       if (control) {
-        const volume = dbToVolume(gainDb);
-        if (ours === undefined || force || Math.abs(volumeToDb(volume) - volumeToDb(ours)) >= RESEND_THRESHOLD_DB) {
+        const volume = mode === 'silenced' ? 0 : mode === 'manual' ? s.manual[r.id] : dbToVolume(gainDb);
+        const moved =
+          ours === undefined ||
+          (volume === 0 || ours === 0 ? volume !== ours : Math.abs(volumeToDb(volume) - volumeToDb(ours)) >= RESEND_THRESHOLD_DB);
+        if (force || moved) {
           this.applied.set(r.id, volume);
           result.set.push({ id: r.id, volume });
         }
@@ -265,6 +382,8 @@ export class DesktopController {
       if (r.muted) status = 'muted';
       else if (isExcluded) status = 'excluded';
       else if (!s.enabled) status = 'off';
+      else if (mode === 'silenced') status = 'silenced';
+      else if (mode === 'manual') status = 'manual';
       else if (st?.speechDb == null) status = 'learning';
       // At the limit once the applied correction has actually reached it (not while still ramping).
       else if (st.gainDb >= maxGainDb - 0.5 || st.gainDb <= -s.maxCutDb + 0.5) status = 'limit';
@@ -280,6 +399,8 @@ export class DesktopController {
         excluded: isExcluded,
         status,
         trimDb,
+        mode,
+        manualVolume: mode === 'manual' ? s.manual[r.id] : null,
       });
     }
 

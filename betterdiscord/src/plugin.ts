@@ -6,7 +6,18 @@
 // is never written, and it is put back on disable, exclude, leave and stop.
 // Nothing is recorded or sent anywhere.
 
-import { DesktopController, TRIM_RANGE_DB, sanitizeDesktopSettings, type DesktopSettings, type UserView } from './core';
+import {
+  DesktopController,
+  MAX_PROFILES,
+  TRIM_RANGE_DB,
+  deleteProfileNamed,
+  modePatch,
+  profilePatch,
+  sanitizeDesktopSettings,
+  saveProfileAs,
+  type DesktopSettings,
+  type UserView,
+} from './core';
 import { DiscordVoice } from './discord';
 import { CSS, Dashboard, STYLE_ID, type DashboardHost } from './ui';
 import { VoiceBar } from './voicebar';
@@ -355,6 +366,21 @@ export default class SoundSyncPlugin {
       this.update({ trims });
     },
     setAuto: (id, on) => this.setAuto(id, on),
+    setMode: (id, mode, vol) => this.update(modePatch(this.ctl.current, id, mode, vol)),
+    applyProfile: (p) => {
+      this.update(profilePatch(p));
+      BdApi.UI.showToast(`SoundSync profile: ${p.name}`);
+    },
+    saveProfile: (name) => {
+      const profiles = saveProfileAs(this.ctl.current, name);
+      if (!profiles) {
+        BdApi.UI.showToast(`You can keep up to ${MAX_PROFILES} profiles. Delete one first.`, { type: 'warning' });
+        return false;
+      }
+      this.update({ profiles });
+      return true;
+    },
+    deleteProfile: (name) => this.update({ profiles: deleteProfileNamed(this.ctl.current, name) }),
     loadUi: () => (BdApi.Data.load(NAME, 'ui') ?? {}) as Record<string, unknown>,
     saveUi: (data) => BdApi.Data.save(NAME, 'ui', data),
     track: (d) => {
