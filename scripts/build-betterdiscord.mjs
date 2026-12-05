@@ -5,7 +5,7 @@ import * as esbuild from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 
 const header = `/**
  * @name SoundSync

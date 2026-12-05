@@ -2,7 +2,7 @@
  * @name SoundSync
  * @author AdiHaim22
  * @description Automatically evens out how loud each person sounds in voice calls, on your side only. Never changes your saved Discord volumes. No audio is recorded or sent anywhere.
- * @version 0.3.2
+ * @version 0.3.3
  * @source https://github.com/AdiHaim22/SoundSync
  */
 // Generated from betterdiscord/src (SoundSync 0.2.0). Edit the sources, then run npm run build:bd.
@@ -1159,20 +1159,25 @@ function fmtDb2(db) {
   return `${db > 0 ? "+" : ""}${db.toFixed(1)}`;
 }
 var isUserVolume = (node) => node?.props?.id === "user-volume";
-function containsNode(node, match, depth = 0) {
-  if (!node || typeof node !== "object" || depth > 8) return false;
-  if (match(node)) return true;
+function pathTo(node, match, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 10) return null;
+  if (!Array.isArray(node) && match(node)) return [];
   const kids = Array.isArray(node) ? node : node.props?.children;
-  if (Array.isArray(kids)) return kids.some((k) => containsNode(k, match, depth + 1));
-  return containsNode(kids, match, depth + 1);
-}
-function findContaining(list, match) {
-  if (!Array.isArray(list)) return null;
-  for (let i = 0; i < list.length; i++) {
-    if (!containsNode(list[i], match)) continue;
-    return Array.isArray(list[i]) ? findContaining(list[i], match) ?? { list, index: i } : { list, index: i };
+  if (Array.isArray(kids)) {
+    for (let i = 0; i < kids.length; i++) {
+      const rest = pathTo(kids[i], match, depth + 1);
+      if (rest) return [{ list: kids, index: i }, ...rest];
+    }
+    return null;
   }
-  return null;
+  return kids && typeof kids === "object" ? pathTo(kids, match, depth + 1) : null;
+}
+function findContaining(root, match) {
+  const path = pathTo(root, match);
+  if (!path?.length) return null;
+  const last = path[path.length - 1];
+  if (!match(last.list[last.index])) return last;
+  return path.length >= 2 ? path[path.length - 2] : null;
 }
 var SoundSyncPlugin = class {
   voice;
@@ -1362,7 +1367,7 @@ var SoundSyncPlugin = class {
               }
             ]
           });
-          const spot = findContaining(tree?.props?.children, isUserVolume);
+          const spot = findContaining(tree, isUserVolume);
           if (spot) spot.list.splice(spot.index + 1, 0, group);
           else {
             const children = tree?.props?.children;

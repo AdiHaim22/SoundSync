@@ -30,25 +30,39 @@ function fmtDb(db: number): string {
 /** Discord's per-user volume slider item in the user context menu. */
 const isUserVolume = (node: any) => node?.props?.id === 'user-volume';
 
-function containsNode(node: any, match: (n: any) => boolean, depth = 0): boolean {
-  if (!node || typeof node !== 'object' || depth > 8) return false;
-  if (match(node)) return true;
+interface Slot {
+  list: any[];
+  index: number;
+}
+
+/** Path of (array, index) steps from `node` down to the first matching menu item. */
+function pathTo(node: any, match: (n: any) => boolean, depth = 0): Slot[] | null {
+  if (!node || typeof node !== 'object' || depth > 10) return null;
+  if (!Array.isArray(node) && match(node)) return [];
   const kids = Array.isArray(node) ? node : node.props?.children;
-  if (Array.isArray(kids)) return kids.some((k) => containsNode(k, match, depth + 1));
-  return containsNode(kids, match, depth + 1);
+  if (Array.isArray(kids)) {
+    for (let i = 0; i < kids.length; i++) {
+      const rest = pathTo(kids[i], match, depth + 1);
+      if (rest) return [{ list: kids, index: i }, ...rest];
+    }
+    return null;
+  }
+  return kids && typeof kids === 'object' ? pathTo(kids, match, depth + 1) : null;
 }
 
 /**
- * Finds the top-most array entry (group) that contains a matching menu item, so a
- * new group can be spliced in right after it. Descends into nested arrays only.
+ * Where to insert a new group right after the group holding the matching item:
+ * the last array step is the item inside its group, the one before it is the
+ * group inside the menu's list of groups.
  */
-function findContaining(list: any, match: (n: any) => boolean): { list: any[]; index: number } | null {
-  if (!Array.isArray(list)) return null;
-  for (let i = 0; i < list.length; i++) {
-    if (!containsNode(list[i], match)) continue;
-    return Array.isArray(list[i]) ? findContaining(list[i], match) ?? { list, index: i } : { list, index: i };
-  }
-  return null;
+function findContaining(root: any, match: (n: any) => boolean): Slot | null {
+  const path = pathTo(root, match);
+  if (!path?.length) return null;
+  const last = path[path.length - 1];
+  // Item listed in its group's children array: step back to the group. Item as the
+  // group's only (non-array) child: the last step already points at the group.
+  if (!match(last.list[last.index])) return last;
+  return path.length >= 2 ? path[path.length - 2] : null;
 }
 
 type VoiceConnection = NonNullable<ReturnType<DiscordVoice['connection']>>;
@@ -263,7 +277,7 @@ export default class SoundSyncPlugin {
             ],
           });
           // Right after the group with Discord's own "User Volume" slider; at the end if not found.
-          const spot = findContaining(tree?.props?.children, isUserVolume);
+          const spot = findContaining(tree, isUserVolume);
           if (spot) spot.list.splice(spot.index + 1, 0, group);
           else {
             const children = tree?.props?.children;
