@@ -2,7 +2,7 @@
  * @name SoundSync
  * @author AdiHaim22
  * @description Automatically evens out how loud each person sounds in voice calls, on your side only. Never changes your saved Discord volumes. No audio is recorded or sent anywhere.
- * @version 0.3.1
+ * @version 0.3.2
  * @source https://github.com/AdiHaim22/SoundSync
  */
 // Generated from betterdiscord/src (SoundSync 0.2.0). Edit the sources, then run npm run build:bd.
@@ -1158,6 +1158,22 @@ function fmtDb2(db) {
   if (!Number.isFinite(db) || db <= -100) return "\u2013";
   return `${db > 0 ? "+" : ""}${db.toFixed(1)}`;
 }
+var isUserVolume = (node) => node?.props?.id === "user-volume";
+function containsNode(node, match, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 8) return false;
+  if (match(node)) return true;
+  const kids = Array.isArray(node) ? node : node.props?.children;
+  if (Array.isArray(kids)) return kids.some((k) => containsNode(k, match, depth + 1));
+  return containsNode(kids, match, depth + 1);
+}
+function findContaining(list, match) {
+  if (!Array.isArray(list)) return null;
+  for (let i = 0; i < list.length; i++) {
+    if (!containsNode(list[i], match)) continue;
+    return Array.isArray(list[i]) ? findContaining(list[i], match) ?? { list, index: i } : { list, index: i };
+  }
+  return null;
+}
 var SoundSyncPlugin = class {
   voice;
   ctl;
@@ -1346,9 +1362,13 @@ var SoundSyncPlugin = class {
               }
             ]
           });
-          const children = tree?.props?.children;
-          if (Array.isArray(children)) children.push(group);
-          else if (tree?.props) tree.props.children = [children, group];
+          const spot = findContaining(tree?.props?.children, isUserVolume);
+          if (spot) spot.list.splice(spot.index + 1, 0, group);
+          else {
+            const children = tree?.props?.children;
+            if (Array.isArray(children)) children.push(group);
+            else if (tree?.props) tree.props.children = [children, group];
+          }
         } catch (e) {
           BdApi.Logger.warn(NAME, "context menu item failed", e);
         }

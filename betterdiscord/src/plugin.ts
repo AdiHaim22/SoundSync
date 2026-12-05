@@ -27,6 +27,30 @@ function fmtDb(db: number): string {
   return `${db > 0 ? '+' : ''}${db.toFixed(1)}`;
 }
 
+/** Discord's per-user volume slider item in the user context menu. */
+const isUserVolume = (node: any) => node?.props?.id === 'user-volume';
+
+function containsNode(node: any, match: (n: any) => boolean, depth = 0): boolean {
+  if (!node || typeof node !== 'object' || depth > 8) return false;
+  if (match(node)) return true;
+  const kids = Array.isArray(node) ? node : node.props?.children;
+  if (Array.isArray(kids)) return kids.some((k) => containsNode(k, match, depth + 1));
+  return containsNode(kids, match, depth + 1);
+}
+
+/**
+ * Finds the top-most array entry (group) that contains a matching menu item, so a
+ * new group can be spliced in right after it. Descends into nested arrays only.
+ */
+function findContaining(list: any, match: (n: any) => boolean): { list: any[]; index: number } | null {
+  if (!Array.isArray(list)) return null;
+  for (let i = 0; i < list.length; i++) {
+    if (!containsNode(list[i], match)) continue;
+    return Array.isArray(list[i]) ? findContaining(list[i], match) ?? { list, index: i } : { list, index: i };
+  }
+  return null;
+}
+
 type VoiceConnection = NonNullable<ReturnType<DiscordVoice['connection']>>;
 
 export default class SoundSyncPlugin {
@@ -238,9 +262,14 @@ export default class SoundSyncPlugin {
               },
             ],
           });
-          const children = tree?.props?.children;
-          if (Array.isArray(children)) children.push(group);
-          else if (tree?.props) tree.props.children = [children, group];
+          // Right after the group with Discord's own "User Volume" slider; at the end if not found.
+          const spot = findContaining(tree?.props?.children, isUserVolume);
+          if (spot) spot.list.splice(spot.index + 1, 0, group);
+          else {
+            const children = tree?.props?.children;
+            if (Array.isArray(children)) children.push(group);
+            else if (tree?.props) tree.props.children = [children, group];
+          }
         } catch (e) {
           BdApi.Logger.warn(NAME, 'context menu item failed', e);
         }
