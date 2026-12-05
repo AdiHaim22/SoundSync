@@ -4,3 +4,9 @@ dist/
 release/
 # Local-only: contains real Discord names and IDs
 tests/discord-dom-fixture.html
+
+# Local-only: console logs from Discord (names, user IDs, IP address)
+LOG NEW
+*.log
+logs/
+change volume

@@ -14,6 +14,7 @@
 2. Discord יופעל מחדש. ב-**User Settings** יופיע עכשיו אזור **BetterDiscord**.
 3. **Settings → BetterDiscord → Plugins → Open Plugins Folder**, ומעתיקים לשם את הקובץ `SoundSyncProbe.plugin.js` מתיקיית `betterdiscord` בפרויקט.
 4. ברשימת הפלאגינים מדליקים את **SoundSyncProbe**. אמורה להופיע הודעה קטנה "SoundSyncProbe ready".
+5. **מדליקים את כלי המפתחים** (כבויים כברירת מחדל, ובלעדיהם Ctrl+Shift+I לא עושה כלום): **Settings → BetterDiscord → Settings → Developer Settings → DevTools**. אחר כך מפעילים את Discord מחדש (Ctrl+R, ואם לא עוזר סוגרים לגמרי גם מהמגש ליד השעון ופותחים שוב).
 
 ## הבדיקה
 
