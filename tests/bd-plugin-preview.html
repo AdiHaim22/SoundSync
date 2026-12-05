@@ -31,7 +31,7 @@ let menuPatch = null;
 window.BdApi = { Webpack: { getStore: (n) => stores[n], getByKeys: () => null },
   DOM: { addStyle: (id, css) => { (styles[id] ??= document.head.appendChild(document.createElement('style'))).textContent = css; },
          removeStyle: (id) => { styles[id]?.remove(); delete styles[id]; } },
-  ContextMenu: { patch: (nav, cb) => { menuPatch = cb; return () => { menuPatch = null; }; }, buildItem: (o) => o },
+  ContextMenu: { patch: (nav, cb) => { menuPatch = cb; return () => { menuPatch = null; }; }, buildItem: (o) => { if (o.type && !['separator','group','submenu','item','toggle','radio','control'].includes(o.type)) throw new Error('bad type ' + o.type); return o; } },
   Data: { load: () => saved, save: (p, k, d) => { saved = d; } },
   UI: { showToast: console.log }, Logger: { info: console.log, warn: console.warn, error: console.error } };
 var module = { exports: {} };

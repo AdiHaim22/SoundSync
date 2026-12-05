@@ -2,7 +2,7 @@
  * @name SoundSync
  * @author AdiHaim22
  * @description Automatically evens out how loud each person sounds in voice calls, on your side only. Never changes your saved Discord volumes. No audio is recorded or sent anywhere.
- * @version 0.3.0
+ * @version 0.3.1
  * @source https://github.com/AdiHaim22/SoundSync
  */
 // Generated from betterdiscord/src (SoundSync 0.2.0). Edit the sources, then run npm run build:bd.
@@ -1325,30 +1325,33 @@ var SoundSyncPlugin = class {
     if (!CM?.patch || !CM.buildItem) return;
     try {
       this.unpatchMenu = CM.patch("user-context", (tree, props) => {
-        const id = props?.user?.id;
-        if (!id) return;
-        const v = this.views.find((x) => x.id === id);
-        if (!v) return;
-        const auto = !this.ctl.current.excluded.includes(id);
-        const items = [
-          CM.buildItem({ type: "separator" }),
-          CM.buildItem({
-            type: "toggle",
-            id: "soundsync-auto",
-            label: "SoundSync auto-balance",
-            checked: auto,
-            action: () => this.setAuto(id, !auto)
-          }),
-          CM.buildItem({
-            type: "text",
-            id: "soundsync-info",
-            label: v.volume === null ? `SoundSync: ${v.status}` : `SoundSync: ${fmtDb2(v.gainDb)} dB (${v.status})`,
-            disabled: true
-          })
-        ];
-        const children = tree?.props?.children;
-        if (Array.isArray(children)) children.push(...items);
-        else if (tree?.props) tree.props.children = [children, ...items];
+        try {
+          const id = props?.user?.id;
+          if (this.debugOn) BdApi.Logger.info(NAME, "user-context menu", { id, keys: Object.keys(props ?? {}) });
+          if (!id) return;
+          const v = this.views.find((x) => x.id === id);
+          if (!v) return;
+          const auto = !this.ctl.current.excluded.includes(id);
+          const detail = v.volume === null ? v.status : `${fmtDb2(v.gainDb)} dB`;
+          const group = CM.buildItem({
+            type: "group",
+            items: [
+              {
+                type: "toggle",
+                id: "soundsync-auto",
+                label: `SoundSync auto-balance (${detail})`,
+                checked: auto,
+                // Flip the current state (the menu may have been open for a while).
+                action: () => this.setAuto(id, this.ctl.current.excluded.includes(id))
+              }
+            ]
+          });
+          const children = tree?.props?.children;
+          if (Array.isArray(children)) children.push(group);
+          else if (tree?.props) tree.props.children = [children, group];
+        } catch (e) {
+          BdApi.Logger.warn(NAME, "context menu item failed", e);
+        }
       });
     } catch (e) {
       BdApi.Logger.warn(NAME, "context menu patch failed", e);
