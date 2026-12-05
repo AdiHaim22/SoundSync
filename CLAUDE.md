@@ -54,7 +54,8 @@ Test with synthetic signals (sine waves at known levels, speech-like bursts with
 - Integration: connect the normalizer to the real tracks using the method chosen in Phase 1. Participant list, join and leave.
 - Popup UI: on/off toggle, one master target slider, participant list, input and output level meters, current gain per participant, exclude-participant toggle, reset. Plain HTML/CSS first, React only if needed. Persist settings in `chrome.storage`, and restore the original behavior fully when disabled.
 - Testing and tuning: different speaker levels, parallel speech, long calls, CPU and memory, latency, audio quality.
-- Then Google Meet and Zoom web. Desktop apps are a separate investigation later. Do not modify the Discord desktop client or use BetterDiscord-style injection, since that violates Discord's terms.
+- Then Google Meet and Zoom web. Desktop apps are a separate investigation later.
+- BetterDiscord (decided 2026-12-05): the user chose to explore a BetterDiscord plugin for the Discord desktop app, knowing that client mods break Discord's terms of service (risk to the account of anyone who installs it). Keep it a separate, opt-in deliverable in `betterdiscord/`; the Chrome extension stays the main product. Start with a feasibility probe (can we get per-user levels and set per-user volume?) before porting anything. No other client modification (no patching Discord's files, no BetterDiscord forks).
 
 ## Suggested structure
 
