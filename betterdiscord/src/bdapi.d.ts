@@ -9,6 +9,15 @@ declare const BdApi: {
     load(pluginName: string, key: string): unknown;
     save(pluginName: string, key: string, data: unknown): void;
   };
+  DOM: {
+    addStyle(id: string, css: string): void;
+    removeStyle(id: string): void;
+  };
+  ContextMenu: {
+    /** Calls `callback(returnValue, props)` whenever the menu with this navId renders. Returns an unpatch function. */
+    patch(navId: string, callback: (tree: any, props: any) => void): () => void;
+    buildItem(item: Record<string, unknown>): any;
+  };
   UI: {
     showToast(message: string, options?: { type?: 'info' | 'success' | 'warning' | 'error' }): void;
   };

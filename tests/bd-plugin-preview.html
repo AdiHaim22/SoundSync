@@ -13,18 +13,25 @@
 <div id="settings" style="position:absolute;left:300px;top:20px;width:640px"></div>
 <script>
 const people = { '111111111111111111': ['Alex', 0.5], '222222222222222222': ['Sam', 0.08], '333333333333333333': ['Noa', 0.2] };
+const speakingNow = {};
 const conn = { context: 'default',
   getStats(cb) { const t = performance.now() / 1000; const inbound = {};
-    Object.entries(people).forEach(([id, [, a]], i) => { const on = Math.sin(t * 0.8 + i * 2) > 0; inbound[id] = [{ type: 'audio', audioLevel: on ? a * (0.6 + 0.4 * Math.random()) : 0 }]; });
+    Object.entries(people).forEach(([id, [, a]], i) => { const on = Math.sin(t * 0.8 + i * 2) > 0; speakingNow[id] = on; inbound[id] = [{ type: 'audio', audioLevel: on ? a * (0.6 + 0.4 * Math.random()) : 0 }]; });
     cb({ rtp: { inbound } }); },
   setLocalVolume(id, v) { window.lastVolumes = { ...(window.lastVolumes || {}), [people[id][0]]: Math.round(v) }; } };
 const stores = {
   MediaEngineStore: { getMediaEngine: () => ({ eachConnection: (f) => f(conn) }), getLocalVolume: () => 100, isLocalMute: () => false },
   UserStore: { getUser: (id) => ({ globalName: people[id]?.[0] }) },
   SelectedChannelStore: { getVoiceChannelId: () => '1' },
+  SpeakingStore: { isSpeaking: (id) => !!speakingNow[id] },
 };
 let saved;
+const styles = {};
+let menuPatch = null;
 window.BdApi = { Webpack: { getStore: (n) => stores[n], getByKeys: () => null },
+  DOM: { addStyle: (id, css) => { (styles[id] ??= document.head.appendChild(document.createElement('style'))).textContent = css; },
+         removeStyle: (id) => { styles[id]?.remove(); delete styles[id]; } },
+  ContextMenu: { patch: (nav, cb) => { menuPatch = cb; return () => { menuPatch = null; }; }, buildItem: (o) => o },
   Data: { load: () => saved, save: (p, k, d) => { saved = d; } },
   UI: { showToast: console.log }, Logger: { info: console.log, warn: console.warn, error: console.error } };
 var module = { exports: {} };

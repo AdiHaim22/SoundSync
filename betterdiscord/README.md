@@ -18,9 +18,15 @@ as a [BetterDiscord](https://betterdiscord.app) plugin.
 ## Using it
 
 - **During a call:** click the SoundSync button next to **Voice Connected** (bottom
-  left). A small panel opens with on/off, target volume, reaction speed and everyone
-  in the call: incoming level, what you hear, the correction, and an **Auto** switch
-  per person. Escape or a click outside closes it.
+  left), or press **Ctrl+Alt+S**. A small panel opens with on/off, target volume,
+  reaction speed and everyone in the call (people who are talking move to the top):
+  incoming level, what you hear, the correction or the reason there is none
+  (learning…, at max, excluded, muted), and an **Auto** switch per person.
+  Escape or a click outside closes it. A green dot on the button means it is
+  currently balancing someone.
+- **Per person:** click a name for a personal target (a bit louder or quieter than
+  everyone else, ±6 dB) and "Relearn this person". Right-click someone in Discord
+  for a quick **SoundSync auto-balance** switch.
 - **Full settings:** the gear icon next to SoundSync in the plugin list opens the same
   dashboard with stats and the **Advanced** section (max boost, max cut, reset).
 
@@ -36,6 +42,12 @@ as a [BetterDiscord](https://betterdiscord.app) plugin.
   gives everyone their slider volume back.
 - Discord allows at most +6 dB of boost per person, so very quiet people can
   only be brought up that far. People who are muted in Discord are left alone.
+- Discord's own "is speaking" signal is used as an extra check, so keyboard and
+  breathing noise between phrases don't move the measured level.
+- Your Discord volume sliders are not used while SoundSync balances someone
+  (everyone is brought to the same level); they come back when it is off.
+- If SoundSync can't read the call (for example after a Discord update), it gives
+  everyone their Discord volume back and shows a message.
 - No audio is recorded, stored or sent anywhere.
 
 Dev previews (no Discord needed), served by `node tests/serve.mjs`:
@@ -44,7 +56,8 @@ Dev previews (no Discord needed), served by `node tests/serve.mjs`:
 `tests/bd-plugin-preview.html` (the built plugin in a mock Discord).
 
 Debug from the console (Ctrl+Shift+I, needs BetterDiscord's DevTools setting):
-`__soundsync.status()` prints the current table, `__soundsync.debug()` prints it every second, `__soundsync.open()` toggles the panel.
+`const ss = BdApi.Plugins.get('SoundSync').instance`, then `ss.help()`,
+`ss.status()` (current table), `ss.debug()` (table every second), `ss.open()`.
 
 ## Build
 

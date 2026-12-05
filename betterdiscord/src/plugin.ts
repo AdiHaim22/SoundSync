@@ -6,15 +6,19 @@
 // is never written, and it is put back on disable, exclude, leave and stop.
 // Nothing is recorded or sent anywhere.
 
-import { DEFAULT_DESKTOP_SETTINGS, DesktopController, type DesktopSettings, type UserView } from './core';
+import { DesktopController, TRIM_RANGE_DB, sanitizeDesktopSettings, type DesktopSettings, type UserView } from './core';
 import { DiscordVoice } from './discord';
 import { CSS, Dashboard, STYLE_ID, type DashboardHost } from './ui';
 import { VoiceBar } from './voicebar';
 
 const NAME = 'SoundSync';
 const TICK_MS = 100;
-/** Resend every controlled volume this often, in case Discord reapplied its own. */
+/** Resend every controlled volume this often, in case Discord reapplied its own unnoticed. */
 const FORCE_EVERY_MS = 2000;
+/** After a Discord media change (slider, join, reconnect), resend at most this often. */
+const FORCE_MIN_GAP_MS = 300;
+/** Consecutive failed ticks before giving volumes back and telling the user. */
+const FAILS_BEFORE_GIVING_UP = 30;
 /** Bump when defaults change in a way saved settings must not override. */
 const SETTINGS_VERSION = 2;
 
@@ -23,6 +27,8 @@ function fmtDb(db: number): string {
   return `${db > 0 ? '+' : ''}${db.toFixed(1)}`;
 }
 
+type VoiceConnection = NonNullable<ReturnType<DiscordVoice['connection']>>;
+
 export default class SoundSyncPlugin {
   private voice!: DiscordVoice;
   private ctl!: DesktopController;
@@ -30,49 +36,96 @@ export default class SoundSyncPlugin {
   private busy = false;
   private lastTick = 0;
   private lastForce = 0;
+  private forceSoon = false;
+  private conn: VoiceConnection | null = null;
   private views: UserView[] = [];
-  private debug = false;
+  private debugOn = false;
   private lastDebug = 0;
-  private warned = false;
+  private fails = 0;
+  private gaveUp = false;
   private voiceBar: VoiceBar | null = null;
+  private dashboards = new Set<Dashboard>();
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubscribe: (() => void) | null = null;
+  private unpatchMenu: (() => void) | null = null;
 
   start(): void {
     this.voice = new DiscordVoice();
     this.ctl = new DesktopController(this.loadSettings());
+    BdApi.DOM.addStyle(STYLE_ID, CSS);
     if (!this.voice.available) {
       BdApi.UI.showToast('SoundSync: Discord internals not found. This Discord version may not be supported.', { type: 'error' });
       BdApi.Logger.error(NAME, 'MediaEngineStore or UserStore not found');
       return;
     }
     this.timer = setInterval(() => void this.tick(), TICK_MS);
-    this.addStyle();
+    this.unsubscribe = this.voice.onMediaChange(() => {
+      this.forceSoon = true;
+    });
     this.voiceBar = new VoiceBar(this.host);
-    (window as unknown as Record<string, unknown>).__soundsync = {
-      status: () => this.printStatus(),
-      debug: (on = true) => {
-        this.debug = on;
-        return `debug ${on ? 'on' : 'off'}`;
-      },
-      settings: () => ({ ...this.ctl.current }),
-      open: () => this.voiceBar?.toggle(),
-    };
-    BdApi.Logger.info(NAME, `started (${this.ctl.current.enabled ? 'on' : 'off'}, target ${this.ctl.current.targetDb} dB)`);
+    this.patchUserMenu();
+    document.addEventListener('keydown', this.onHotkey, true);
+    BdApi.Logger.info(NAME, `started (${this.ctl.current.enabled ? 'on' : 'off'}). Console: BdApi.Plugins.get('SoundSync').instance.help()`);
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.unpatchMenu?.();
+    this.unpatchMenu = null;
+    document.removeEventListener('keydown', this.onHotkey, true);
     this.restore(this.ctl?.releaseAll() ?? []);
     this.voiceBar?.destroy();
     this.voiceBar = null;
+    for (const d of [...this.dashboards]) d.destroy();
+    this.dashboards.clear();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.save();
     }
-    document.getElementById(STYLE_ID)?.remove();
-    delete (window as unknown as Record<string, unknown>).__soundsync;
+    BdApi.DOM.removeStyle(STYLE_ID);
+    this.views = [];
+    this.conn = null;
   }
+
+  // ---- console helpers: BdApi.Plugins.get('SoundSync').instance.<name>() ----
+
+  help(): void {
+    console.log(
+      [
+        "SoundSync console commands (const ss = BdApi.Plugins.get('SoundSync').instance):",
+        '  ss.status()      current settings and a table of everyone in the call',
+        '  ss.debug()       print that table every second (ss.debug(false) to stop)',
+        '  ss.open()        open or close the in-call panel (also Ctrl+Alt+S)',
+      ].join('\n'),
+    );
+  }
+
+  status(): void {
+    const s = this.ctl.current;
+    console.log(`[SoundSync] ${s.enabled ? 'ON' : 'OFF'}, target ${s.targetDb} dB, boost ≤ ${s.maxBoostDb} dB, cut ≤ ${s.maxCutDb} dB, ${s.smoothing}`);
+    console.table(Object.fromEntries(this.views.map((v) => [this.voice.name(v.id), this.row(v)])));
+  }
+
+  debug(on = true): string {
+    this.debugOn = on;
+    return `debug ${on ? 'on' : 'off'}`;
+  }
+
+  open(): void {
+    this.voiceBar?.toggle();
+  }
+
+  private onHotkey = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.code === 'KeyS') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.voice.inCall()) this.voiceBar?.toggle();
+      else BdApi.UI.showToast('SoundSync: join a voice channel first.');
+    }
+  };
 
   // ---- loop ----
 
@@ -88,23 +141,45 @@ export default class SoundSyncPlugin {
         // The connection is gone with its volumes; just forget them.
         this.ctl.releaseAll();
         this.views = [];
+        this.conn = null;
+        this.fails = 0;
         return;
       }
+      // New connection (channel switch, reconnect): it starts at Discord's volumes, resend ours.
+      const newConn = conn !== this.conn;
+      this.conn = conn;
+
       const readings = this.voice.readings(await this.voice.stats(conn));
-      const force = now - this.lastForce >= FORCE_EVERY_MS;
-      if (force) this.lastForce = now;
+      const force =
+        newConn ||
+        now - this.lastForce >= FORCE_EVERY_MS ||
+        (this.forceSoon && now - this.lastForce >= FORCE_MIN_GAP_MS);
+      if (force) {
+        this.lastForce = now;
+        this.forceSoon = false;
+      }
       const r = this.ctl.step(readings, dt, force);
       for (const { id, volume } of r.set) conn.setLocalVolume(id, volume);
       for (const id of r.restore) conn.setLocalVolume(id, this.voice.discordVolume(id));
       this.views = r.views;
-      this.warned = false;
-      if (this.debug && now - this.lastDebug >= 1000) {
+      if (this.gaveUp) {
+        this.gaveUp = false;
+        BdApi.UI.showToast('SoundSync is working again.', { type: 'success' });
+      }
+      this.fails = 0;
+      if (this.debugOn && now - this.lastDebug >= 1000) {
         this.lastDebug = now;
-        console.table(Object.fromEntries(this.views.map((v) => [this.voice.name(v.id), this.row(v)])));
+        this.status();
       }
     } catch (e) {
-      if (!this.warned) BdApi.Logger.warn(NAME, 'tick failed', e);
-      this.warned = true;
+      this.fails++;
+      if (this.fails === 1) BdApi.Logger.warn(NAME, 'tick failed', e);
+      if (this.fails === FAILS_BEFORE_GIVING_UP && !this.gaveUp) {
+        this.gaveUp = true;
+        this.restore(this.ctl.releaseAll());
+        this.views = [];
+        BdApi.UI.showToast("SoundSync can't read the call right now. Everyone is back to their Discord volume.", { type: 'warning' });
+      }
     } finally {
       this.busy = false;
     }
@@ -125,40 +200,66 @@ export default class SoundSyncPlugin {
 
   private row(v: UserView) {
     return {
+      status: v.status,
       'in dB': fmtDb(v.inDb),
       'gain dB': fmtDb(v.gainDb),
+      'trim dB': v.trimDb,
       volume: v.volume === null ? 'Discord' : v.volume.toFixed(1),
       speaking: v.speaking,
-      excluded: v.excluded,
     };
   }
 
-  private printStatus(): void {
-    const s = this.ctl.current;
-    console.log(`[SoundSync] ${s.enabled ? 'ON' : 'OFF'}, target ${s.targetDb} dB, boost ≤ ${s.maxBoostDb} dB, cut ≤ ${s.maxCutDb} dB`);
-    console.table(Object.fromEntries(this.views.map((v) => [this.voice.name(v.id), this.row(v)])));
+  // ---- user context menu ----
+
+  private patchUserMenu(): void {
+    const CM = BdApi.ContextMenu;
+    if (!CM?.patch || !CM.buildItem) return;
+    try {
+      this.unpatchMenu = CM.patch('user-context', (tree, props) => {
+        const id: string | undefined = props?.user?.id;
+        if (!id) return;
+        const v = this.views.find((x) => x.id === id);
+        if (!v) return; // only people in the current call
+        const auto = !this.ctl.current.excluded.includes(id);
+        const items = [
+          CM.buildItem({ type: 'separator' }),
+          CM.buildItem({
+            type: 'toggle',
+            id: 'soundsync-auto',
+            label: 'SoundSync auto-balance',
+            checked: auto,
+            action: () => this.setAuto(id, !auto),
+          }),
+          CM.buildItem({
+            type: 'text',
+            id: 'soundsync-info',
+            label: v.volume === null ? `SoundSync: ${v.status}` : `SoundSync: ${fmtDb(v.gainDb)} dB (${v.status})`,
+            disabled: true,
+          }),
+        ];
+        const children = tree?.props?.children;
+        if (Array.isArray(children)) children.push(...items);
+        else if (tree?.props) tree.props.children = [children, ...items];
+      });
+    } catch (e) {
+      BdApi.Logger.warn(NAME, 'context menu patch failed', e);
+    }
+  }
+
+  private setAuto(id: string, on: boolean): void {
+    const set = new Set(this.ctl.current.excluded);
+    if (on) set.delete(id);
+    else set.add(id);
+    this.update({ excluded: [...set] });
   }
 
   // ---- settings ----
 
   private loadSettings(): DesktopSettings {
-    const saved = (BdApi.Data.load(NAME, 'settings') ?? {}) as Partial<DesktopSettings> & { version?: number };
+    const saved = (BdApi.Data.load(NAME, 'settings') ?? {}) as Record<string, unknown>;
     // v1 had a wrong level model and too low a target: keep only the user's on/off and exclusions.
-    const kept: Partial<DesktopSettings> =
-      saved.version === SETTINGS_VERSION ? saved : { enabled: saved.enabled, excluded: saved.excluded };
-    const out = { ...DEFAULT_DESKTOP_SETTINGS };
-    for (const [k, v] of Object.entries(kept)) if (v !== undefined && k in out) (out as Record<string, unknown>)[k] = v;
-    // Internal, not a user setting.
-    out.levelIsPostVolume = DEFAULT_DESKTOP_SETTINGS.levelIsPostVolume;
-    return out;
-  }
-
-  private addStyle(): void {
-    document.getElementById(STYLE_ID)?.remove();
-    const style = document.createElement('style');
-    style.id = STYLE_ID;
-    style.textContent = CSS;
-    document.head.append(style);
+    const kept = saved.version === SETTINGS_VERSION ? saved : { enabled: saved.enabled, excluded: saved.excluded };
+    return sanitizeDesktopSettings(kept);
   }
 
   private save(): void {
@@ -172,13 +273,17 @@ export default class SoundSyncPlugin {
     // Sliders fire many times per second; write the file once they settle.
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.save(), 400);
-    if (wasEnabled && !this.ctl.current.enabled) this.restore(this.ctl.releaseAll());
+    if (wasEnabled && !this.ctl.current.enabled) {
+      this.restore(this.ctl.releaseAll());
+      BdApi.UI.showToast('SoundSync off: everyone is back to their Discord volume.');
+    } else if (!wasEnabled && this.ctl.current.enabled) {
+      BdApi.UI.showToast('SoundSync on.');
+    }
   }
 
   getSettingsPanel(): HTMLElement {
-    if (!document.getElementById(STYLE_ID)) this.addStyle();
-    const dash = new Dashboard(this.host, 'page');
-    return dash.element;
+    BdApi.DOM.addStyle(STYLE_ID, CSS);
+    return new Dashboard(this.host, 'page').element;
   }
 
   private host: DashboardHost = {
@@ -187,6 +292,27 @@ export default class SoundSyncPlugin {
     views: () => this.views,
     name: (id) => this.voice.name(id),
     inCall: () => this.voice?.inCall() ?? false,
-    resetLearning: () => this.ctl.resetLearning(),
+    resetLearning: () => {
+      this.ctl.resetLearning();
+      BdApi.UI.showToast('Learned levels reset. SoundSync relearns everyone as they talk.');
+    },
+    resetUser: (id) => {
+      this.ctl.resetUser(id);
+      BdApi.UI.showToast(`${this.voice.name(id)}: relearning.`);
+    },
+    setTrim: (id, db) => {
+      const trims = { ...this.ctl.current.trims };
+      const t = Math.max(-TRIM_RANGE_DB, Math.min(TRIM_RANGE_DB, Math.round(db)));
+      if (t) trims[id] = t;
+      else delete trims[id];
+      this.update({ trims });
+    },
+    setAuto: (id, on) => this.setAuto(id, on),
+    loadUi: () => (BdApi.Data.load(NAME, 'ui') ?? {}) as Record<string, unknown>,
+    saveUi: (data) => BdApi.Data.save(NAME, 'ui', data),
+    track: (d) => {
+      this.dashboards.add(d);
+      return () => this.dashboards.delete(d);
+    },
   };
 }

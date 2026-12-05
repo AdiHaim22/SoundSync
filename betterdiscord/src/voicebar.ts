@@ -55,7 +55,12 @@ export class VoiceBar {
     const row = anchor?.parentElement ?? null;
     const b = this.button ?? this.makeButton();
     this.button = b;
-    b.classList.toggle('ss-disabled', !this.host.settings().enabled);
+    const enabled = this.host.settings().enabled;
+    const views = this.host.views();
+    const balancing = views.filter((v) => v.status === 'balancing' || v.status === 'limit').length;
+    b.classList.toggle('ss-disabled', !enabled);
+    b.classList.toggle('ss-active', enabled && balancing > 0);
+    b.title = !enabled ? 'SoundSync: off (Ctrl+Alt+S)' : `SoundSync: balancing ${balancing} of ${views.length} (Ctrl+Alt+S)`;
     if (row) {
       b.classList.remove('ss-floating');
       // Right after the status block, before Discord's own voice buttons.
@@ -88,11 +93,16 @@ export class VoiceBar {
     this.dash = new Dashboard(this.host, 'compact');
     const pop = document.createElement('div');
     pop.className = 'ss-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'SoundSync');
+    this.dash.element.tabIndex = -1;
     pop.append(this.dash.element);
     pop.addEventListener('mousedown', (e) => e.stopPropagation());
     document.body.append(pop);
     this.pop = pop;
     this.place();
+    this.dash.element.focus();
+    this.button?.setAttribute('aria-expanded', 'true');
     document.addEventListener('mousedown', this.onOutside, true);
     document.addEventListener('keydown', this.onKey, true);
   }
@@ -100,8 +110,11 @@ export class VoiceBar {
   private close(): void {
     this.dash?.destroy();
     this.dash = null;
+    const hadFocus = !!this.pop?.contains(document.activeElement);
     this.pop?.remove();
     this.pop = null;
+    this.button?.setAttribute('aria-expanded', 'false');
+    if (hadFocus && this.button?.isConnected) this.button.focus();
     document.removeEventListener('mousedown', this.onOutside, true);
     document.removeEventListener('keydown', this.onKey, true);
   }
@@ -113,7 +126,10 @@ export class VoiceBar {
   };
 
   private onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') this.close();
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      this.close();
+    }
   };
 
   /** Above the button, kept inside the window. */

@@ -2,7 +2,7 @@
  * @name SoundSync
  * @author AdiHaim22
  * @description Automatically evens out how loud each person sounds in voice calls, on your side only. Never changes your saved Discord volumes. No audio is recorded or sent anywhere.
- * @version 0.2.0
+ * @version 0.3.0
  * @source https://github.com/AdiHaim22/SoundSync
  */
 // Generated from betterdiscord/src (SoundSync 0.2.0). Edit the sources, then run npm run build:bd.
@@ -275,8 +275,34 @@ var DEFAULT_DESKTOP_SETTINGS = {
   maxCutDb: 12,
   smoothing: "normal",
   excluded: [],
+  trims: {},
   levelIsPostVolume: false
 };
+var TARGET_RANGE_DB = { min: -30, max: 0 };
+var TRIM_RANGE_DB = 6;
+var SNOWFLAKE = /^\d{17,20}$/;
+var clampNum = (v, min, max, fallback) => typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+function sanitizeDesktopSettings(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const d = DEFAULT_DESKTOP_SETTINGS;
+  const trims = {};
+  if (r.trims && typeof r.trims === "object") {
+    for (const [id, v] of Object.entries(r.trims)) {
+      const t = clampNum(v, -TRIM_RANGE_DB, TRIM_RANGE_DB, 0);
+      if (SNOWFLAKE.test(id) && t !== 0) trims[id] = t;
+    }
+  }
+  return {
+    enabled: typeof r.enabled === "boolean" ? r.enabled : d.enabled,
+    targetDb: clampNum(r.targetDb, TARGET_RANGE_DB.min, TARGET_RANGE_DB.max, d.targetDb),
+    maxBoostDb: clampNum(r.maxBoostDb, 0, 6, d.maxBoostDb),
+    maxCutDb: clampNum(r.maxCutDb, 0, 30, d.maxCutDb),
+    smoothing: typeof r.smoothing === "string" && r.smoothing in SMOOTHING ? r.smoothing : d.smoothing,
+    excluded: Array.isArray(r.excluded) ? [...new Set(r.excluded.filter((x) => typeof x === "string" && SNOWFLAKE.test(x)))] : [],
+    trims,
+    levelIsPostVolume: d.levelIsPostVolume
+  };
+}
 function volumeToDb(volume) {
   return volume > 0 ? 20 * Math.log10(volume / UNITY_VOLUME) : -Infinity;
 }
@@ -316,15 +342,19 @@ var DesktopController = class {
   normalizer;
   /** Volume we last sent, per user. Presence means "we control this user". */
   applied = /* @__PURE__ */ new Map();
+  /** Users Discord has reported as speaking at least once: only then is its "not speaking" trusted. */
+  vadSeen = /* @__PURE__ */ new Set();
   constructor(settings = {}) {
-    this.settings = { ...DEFAULT_DESKTOP_SETTINGS, ...settings };
+    this.settings = sanitizeDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...settings });
+    if (settings.levelIsPostVolume !== void 0) this.settings.levelIsPostVolume = settings.levelIsPostVolume;
     this.normalizer = new Normalizer(normalizerConfigFor(this.settings));
   }
   get current() {
     return this.settings;
   }
   setSettings(patch) {
-    this.settings = { ...this.settings, ...patch };
+    this.settings = sanitizeDesktopSettings({ ...this.settings, ...patch, levelIsPostVolume: void 0 });
+    if (patch.levelIsPostVolume !== void 0) this.settings.levelIsPostVolume = patch.levelIsPostVolume;
     this.normalizer.setConfig(normalizerConfigFor(this.settings));
   }
   /** Users whose volume we currently control. */
@@ -341,6 +371,10 @@ var DesktopController = class {
   resetLearning() {
     for (const id of this.normalizer.ids()) this.normalizer.remove(id);
   }
+  /** Forget what was learned about one person (e.g. after a shout or a noise burst). */
+  resetUser(id) {
+    this.normalizer.remove(id);
+  }
   /**
    * One tick. `force` resends every controlled volume, in case Discord reapplied
    * its own value (slider moved, reconnect).
@@ -348,6 +382,7 @@ var DesktopController = class {
   step(readings, dtMs, force = false) {
     const s = this.settings;
     const excluded = new Set(s.excluded);
+    const maxGainDb = Math.min(s.maxBoostDb, volumeToDb(MAX_VOLUME));
     const result = { set: [], restore: [], views: [] };
     const present = /* @__PURE__ */ new Set();
     const frames = Math.max(1, Math.round(Math.min(dtMs, 500) / 1e3 * SAMPLE_RATE));
@@ -359,9 +394,14 @@ var DesktopController = class {
       const measuredDb = levelToDb(r.level);
       const volumeDb = volumeToDb(inEffect);
       const inDb = !s.levelIsPostVolume ? measuredDb : Number.isFinite(volumeDb) ? Math.max(SILENCE_DB, measuredDb - volumeDb) : SILENCE_DB;
-      const amp = inDb > SILENCE_DB ? dbToLinear(inDb) : 0;
+      if (r.discordSpeaking) this.vadSeen.add(r.id);
+      const voiced = !(r.discordSpeaking === false && this.vadSeen.has(r.id));
+      const amp = voiced && inDb > SILENCE_DB ? dbToLinear(inDb) : 0;
+      const trimDb = s.trims[r.id] ?? 0;
+      this.normalizer.setOverrides(r.id, trimDb ? { targetDb: s.targetDb + trimDb } : null);
       const gainDb = this.normalizer.processStats(r.id, { meanSquare: amp * amp, peak: amp, frames });
-      const speaking = this.normalizer.state(r.id)?.active ?? false;
+      const st = this.normalizer.state(r.id);
+      const speaking = st?.active ?? false;
       const control = s.enabled && !isExcluded && !r.muted;
       if (control) {
         const volume = dbToVolume(gainDb);
@@ -373,6 +413,13 @@ var DesktopController = class {
         this.applied.delete(r.id);
         result.restore.push(r.id);
       }
+      let status;
+      if (r.muted) status = "muted";
+      else if (isExcluded) status = "excluded";
+      else if (!s.enabled) status = "off";
+      else if (st?.speechDb == null) status = "learning";
+      else if (st.gainDb >= maxGainDb - 0.5 || st.gainDb <= -s.maxCutDb + 0.5) status = "limit";
+      else status = "balancing";
       result.views.push({
         id: r.id,
         measuredDb,
@@ -380,11 +427,14 @@ var DesktopController = class {
         gainDb,
         volume: this.applied.get(r.id) ?? null,
         speaking,
-        excluded: isExcluded
+        excluded: isExcluded,
+        status,
+        trimDb
       });
     }
     for (const id of this.applied.keys()) if (!present.has(id)) this.applied.delete(id);
     for (const id of this.normalizer.ids()) if (!present.has(id)) this.normalizer.remove(id);
+    for (const id of this.vadSeen) if (!present.has(id)) this.vadSeen.delete(id);
     return result;
   }
 };
@@ -394,6 +444,7 @@ var DiscordVoice = class {
   media = BdApi.Webpack.getStore("MediaEngineStore");
   users = BdApi.Webpack.getStore("UserStore");
   channel = BdApi.Webpack.getStore("SelectedChannelStore");
+  speaking = BdApi.Webpack.getStore("SpeakingStore");
   /** True when every internal we rely on was found. */
   get available() {
     return !!this.media?.getMediaEngine && !!this.users?.getUser;
@@ -421,6 +472,22 @@ var DiscordVoice = class {
   }
   isLocalMuted(userId) {
     return !!this.media?.isLocalMute?.(userId);
+  }
+  /** Discord's own voice activity, or undefined if the store isn't available. */
+  isSpeaking(userId) {
+    const v = this.speaking?.isSpeaking?.(userId);
+    return typeof v === "boolean" ? v : void 0;
+  }
+  /**
+   * Calls `fn` when Discord's media state changes (a slider moved, someone
+   * joined, volumes were reapplied). Returns a function that unsubscribes.
+   */
+  onMediaChange(fn) {
+    const store = this.media;
+    if (!store?.addChangeListener) return () => {
+    };
+    store.addChangeListener(fn);
+    return () => store.removeChangeListener?.(fn);
   }
   name(userId) {
     const u = this.users?.getUser?.(userId);
@@ -456,7 +523,8 @@ var DiscordVoice = class {
         id,
         level: audio.audioLevel,
         discordVolume: this.discordVolume(id),
-        muted: this.isLocalMuted(id)
+        muted: this.isLocalMuted(id),
+        discordSpeaking: this.isSpeaking(id)
       });
     }
     return out;
@@ -469,6 +537,9 @@ var TARGET_MAX_DB = 0;
 var METER_FLOOR_DB = -60;
 var METER_DECAY_DB_PER_S = 30;
 var REFRESH_MS = 100;
+var SPEAKER_HOLD_MS = 4e3;
+var RESORT_MS = 1e3;
+var ATTACH_GRACE_MS = 1e4;
 var targetToPercent = (db) => Math.round((db - TARGET_MIN_DB) / (TARGET_MAX_DB - TARGET_MIN_DB) * 100);
 var percentToTarget = (p) => Math.round(TARGET_MIN_DB + p / 100 * (TARGET_MAX_DB - TARGET_MIN_DB));
 function fmtDb(db) {
@@ -477,6 +548,22 @@ function fmtDb(db) {
   return `${r > 0 ? "+" : ""}${r.toFixed(1)}`;
 }
 var meterPct = (db) => Math.max(0, Math.min(100, (db - METER_FLOOR_DB) / -METER_FLOOR_DB * 100));
+var STATUS_TEXT = {
+  balancing: "",
+  learning: "learning\u2026",
+  limit: "",
+  off: "off",
+  excluded: "excluded",
+  muted: "muted"
+};
+var STATUS_HINT = {
+  balancing: "Being balanced",
+  learning: "Not heard enough speech yet. The correction starts after a few seconds of talking.",
+  limit: "At the limit: the correction is as large as your Max boost / Max cut allow.",
+  off: "SoundSync is off: Discord volume in use",
+  excluded: "Auto-balance is off for this person: Discord volume in use",
+  muted: "Muted in Discord: left alone"
+};
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -485,22 +572,26 @@ function el(tag, cls, text) {
 }
 var STYLE_ID = "soundsync-style";
 var CSS = `
-.ss-root,.ss-vbtn{--ss-bg:#11141c;--ss-bg2:#191d27;--ss-surface:#1c2030;--ss-line:#292d38;--ss-accent:#6366f1;--ss-accent2:#a5b4fc;
-  --ss-text:#e2e8f0;--ss-text2:#a8adc2;--ss-muted:#8b93a7;--ss-ok:#34d399;--ss-warn:#fbbf24}
-.ss-root{color:var(--ss-text);font:13px/1.4 'gg sans','Segoe UI',system-ui,sans-serif;display:flex;flex-direction:column;gap:12px}
+.ss-root,.ss-vbtn{--ss-bg:var(--background-floating,#11141c);--ss-bg2:var(--background-secondary,#191d27);
+  --ss-surface:var(--background-modifier-hover,#1c2030);--ss-line:var(--background-modifier-accent,#292d38);
+  --ss-accent:var(--brand-500,var(--brand-experiment,#6366f1));--ss-text:var(--text-normal,#e2e8f0);
+  --ss-text2:var(--interactive-normal,#a8adc2);--ss-muted:var(--text-muted,#8b93a7);--ss-ok:var(--status-positive,#34d399);
+  --ss-warn:var(--status-warning,#fbbf24);--ss-track:var(--background-modifier-active,#2a2f3d);--ss-in:var(--text-muted,#5b6175)}
+.ss-root{color:var(--ss-text);font:13px/1.4 var(--font-primary,'gg sans','Segoe UI',system-ui,sans-serif);display:flex;flex-direction:column;gap:12px}
 .ss-root *{box-sizing:border-box}
 .ss-page{background:var(--ss-bg);border:1px solid var(--ss-line);border-radius:12px;padding:16px}
-.ss-compact{background:var(--ss-bg);border:1px solid var(--ss-line);border-radius:12px;padding:12px;width:340px;
-  box-shadow:0 12px 40px rgb(0 0 0/.5);gap:10px}
+.ss-compact{background:var(--ss-bg);border:1px solid var(--ss-line);border-radius:12px;padding:12px;width:360px;
+  box-shadow:var(--elevation-high,0 12px 40px rgb(0 0 0/.5));gap:10px}
+.ss-root:focus{outline:none}
 .ss-head{display:flex;align-items:center;gap:10px}
-.ss-logo{width:28px;height:28px;border-radius:7px;background:var(--ss-bg2);border:1px solid var(--ss-line);display:grid;
-  grid-auto-flow:column;align-items:end;justify-content:center;gap:2px;padding:6px 5px}
-.ss-logo i{display:block;width:3px;border-radius:2px;background:var(--ss-accent);height:10px}
-.ss-logo i:last-child{background:var(--ss-ok)}
+.ss-logo{width:28px;height:28px;border-radius:7px;background:#11141c;border:1px solid #292d38;display:grid;
+  grid-auto-flow:column;align-items:end;justify-content:center;gap:2px;padding:6px 5px;flex:none}
+.ss-logo i{display:block;width:3px;border-radius:2px;background:#6366f1;height:10px}
+.ss-logo i:last-child{background:#34d399}
 .ss-title{font-weight:600;font-size:15px}
 .ss-sub{color:var(--ss-muted);font-size:12px}
-.ss-grow{flex:1}
-.ss-switch{position:relative;width:38px;height:22px;border-radius:11px;background:#3a3f4f;border:0;cursor:pointer;transition:background .15s;flex:none}
+.ss-grow{flex:1;min-width:0}
+.ss-switch{position:relative;width:38px;height:22px;border-radius:11px;background:var(--ss-track);border:0;cursor:pointer;transition:background .15s;flex:none}
 .ss-switch::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
 .ss-switch[aria-checked=true]{background:var(--ss-accent)}
 .ss-switch[aria-checked=true]::after{left:19px}
@@ -511,46 +602,56 @@ var CSS = `
 .ss-label{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;color:var(--ss-text2);font-size:12px}
 .ss-big{color:var(--ss-text);font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
 .ss-range{width:100%;accent-color:var(--ss-accent);margin:0}
-.ss-seg{display:flex;background:var(--ss-surface);border-radius:8px;padding:2px;gap:2px}
+.ss-seg{display:flex;background:var(--ss-bg2);border:1px solid var(--ss-line);border-radius:8px;padding:2px;gap:2px}
 .ss-seg button{flex:1;border:0;background:none;color:var(--ss-text2);padding:5px 0;border-radius:6px;cursor:pointer;font:inherit}
 .ss-seg button[aria-pressed=true]{background:var(--ss-accent);color:#fff}
 .ss-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .ss-stat{background:var(--ss-bg2);border:1px solid var(--ss-line);border-radius:10px;padding:8px 10px}
 .ss-stat b{display:block;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
-.ss-list{display:flex;flex-direction:column;gap:2px;max-height:320px;overflow-y:auto}
-.ss-compact .ss-list{max-height:260px}
-.ss-row{display:grid;grid-template-columns:minmax(0,1fr) 92px 52px 30px;align-items:center;gap:10px;padding:6px 8px;border-radius:8px}
-.ss-row:hover{background:var(--ss-surface)}
-.ss-row.ss-off .ss-name,.ss-row.ss-off .ss-gain{color:var(--ss-muted)}
-.ss-name{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ss-dot{width:7px;height:7px;border-radius:50%;background:transparent;flex:none;transition:background .1s}
+.ss-list{display:flex;flex-direction:column;gap:2px;max-height:340px;overflow-y:auto}
+.ss-compact .ss-list{max-height:280px}
+.ss-row{display:grid;grid-template-columns:minmax(0,1fr) 84px 72px 30px;align-items:center;gap:8px;padding:6px 8px;border-radius:8px}
+.ss-row:hover,.ss-row.ss-open{background:var(--ss-surface)}
+.ss-row.ss-off .ss-nm,.ss-row.ss-off .ss-gain{color:var(--ss-muted)}
+.ss-name{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;border:0;background:none;color:inherit;font:inherit;padding:0;cursor:pointer;text-align:left}
+.ss-nm{overflow:hidden;text-overflow:ellipsis}
+.ss-trimtag{color:var(--ss-accent);font-size:11px;flex:none}
+.ss-dot{width:7px;height:7px;border-radius:50%;background:transparent;flex:none}
 .ss-dot.on{background:var(--ss-ok)}
 .ss-meters{display:flex;flex-direction:column;gap:3px}
-.ss-meter{height:4px;border-radius:2px;background:var(--ss-surface);overflow:hidden}
-.ss-meter i{display:block;height:100%;width:0;border-radius:2px;background:#5b6175}
+.ss-meter{height:4px;border-radius:2px;background:var(--ss-track);overflow:hidden}
+.ss-meter i{display:block;height:100%;width:0;border-radius:2px;background:var(--ss-in)}
 .ss-meter.out i{background:var(--ss-accent)}
-.ss-gain{text-align:right;font-variant-numeric:tabular-nums;font-size:12px}
+.ss-gain{text-align:right;font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap}
 .ss-gain.up{color:var(--ss-ok)}.ss-gain.down{color:var(--ss-warn)}
-.ss-colhead{display:grid;grid-template-columns:minmax(0,1fr) 92px 52px 30px;gap:10px;padding:0 8px;color:var(--ss-muted);font-size:11px}
+.ss-colhead{display:grid;grid-template-columns:minmax(0,1fr) 84px 72px 30px;gap:8px;padding:0 8px;color:var(--ss-muted);font-size:11px}
 .ss-colhead span:nth-child(3){text-align:right}
+.ss-detail{display:none;flex-direction:column;gap:8px;margin:0 8px 6px;padding:10px 12px;border-radius:8px;background:var(--ss-bg2);border:1px solid var(--ss-line)}
+.ss-detail.ss-show{display:flex}
+.ss-detail-actions{display:flex;gap:8px;flex-wrap:wrap}
 .ss-empty{color:var(--ss-muted);padding:14px 8px;text-align:center}
 .ss-legend{display:flex;gap:12px;color:var(--ss-muted);font-size:11px;align-items:center}
-.ss-legend i{display:inline-block;width:10px;height:4px;border-radius:2px;margin-right:4px;vertical-align:middle;background:#5b6175}
+.ss-legend i{display:inline-block;width:10px;height:4px;border-radius:2px;margin-right:4px;vertical-align:middle;background:var(--ss-in)}
 .ss-legend i.out{background:var(--ss-accent)}
+.ss-hint{display:flex;gap:8px;align-items:flex-start;background:var(--ss-bg2);border:1px solid var(--ss-line);border-radius:8px;padding:8px 10px;color:var(--ss-text2);font-size:12px;line-height:1.45}
+.ss-hint button{border:0;background:none;color:var(--ss-muted);cursor:pointer;font-size:14px;line-height:1;padding:0}
 .ss-details summary{cursor:pointer;color:var(--ss-text2);list-style:none}
 .ss-details summary::before{content:'\u25B8 '}
 .ss-details[open] summary::before{content:'\u25BE '}
 .ss-details>div{display:flex;flex-direction:column;gap:12px;margin-top:10px}
-.ss-btn{align-self:flex-start;border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-text);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit}
+.ss-btn{align-self:flex-start;border:1px solid var(--ss-line);background:var(--ss-bg2);color:var(--ss-text);padding:5px 10px;border-radius:8px;cursor:pointer;font:inherit;font-size:12px}
 .ss-btn:hover{border-color:var(--ss-accent)}
 .ss-note{color:var(--ss-muted);font-size:12px;line-height:1.45}
-.ss-vbtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:4px;background:none;cursor:pointer;flex:none;padding:0}
+.ss-root :focus-visible{outline:2px solid var(--ss-accent);outline-offset:1px}
+.ss-vbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:4px;background:none;cursor:pointer;flex:none;padding:0}
 .ss-vbtn:hover{background:var(--background-modifier-hover,rgb(255 255 255/.06))}
 .ss-vbtn .ss-logo{width:20px;height:20px;padding:4px 3px;gap:1.5px;border-radius:5px}
 .ss-vbtn .ss-logo i{width:2px;height:8px}
 .ss-vbtn.ss-disabled .ss-logo i{background:#5b6175}
+.ss-vbtn.ss-active::after{content:'';position:absolute;right:3px;top:3px;width:6px;height:6px;border-radius:50%;background:#34d399;box-shadow:0 0 0 2px var(--background-secondary-alt,#232428)}
 .ss-vbtn.ss-floating{position:fixed;left:12px;bottom:120px;z-index:1000;width:36px;height:36px;border-radius:10px;background:#11141c;border:1px solid #292d38}
 .ss-pop{position:fixed;z-index:1001}
+@media (prefers-reduced-motion:reduce){.ss-switch,.ss-switch::after{transition:none}}
 `;
 function logo() {
   const l = el("div", "ss-logo");
@@ -563,6 +664,7 @@ function logo() {
 }
 function switchButton(checked, label, onChange, small = false) {
   const b = el("button", `ss-switch${small ? " ss-small" : ""}`);
+  b.type = "button";
   b.setAttribute("role", "switch");
   b.setAttribute("aria-label", label);
   b.title = label;
@@ -575,15 +677,20 @@ function switchButton(checked, label, onChange, small = false) {
   };
   return b;
 }
+function trimText(db) {
+  return db === 0 ? "Same as everyone" : `${db > 0 ? "+" : ""}${db} dB ${db > 0 ? "louder" : "quieter"}`;
+}
 var Dashboard = class {
   constructor(host, mode) {
     this.host = host;
     this.mode = mode;
     this.element = this.build();
+    this.untrack = host.track(this);
     this.refresh();
     this.timer = setInterval(() => {
-      if (!this.element.isConnected && this.wasConnected) return this.destroy();
-      if (this.element.isConnected) this.wasConnected = true;
+      const connected = this.element.isConnected;
+      if (connected) this.wasConnected = true;
+      else if (this.wasConnected || performance.now() - this.created > ATTACH_GRACE_MS) return this.destroy();
       this.refresh();
     }, REFRESH_MS);
   }
@@ -603,9 +710,19 @@ var Dashboard = class {
   segButtons = [];
   timer;
   last = performance.now();
+  created = performance.now();
   wasConnected = false;
+  lastSpoke = /* @__PURE__ */ new Map();
+  order = [];
+  lastSort = 0;
+  openId = null;
+  /** True while the pointer is over the list: keep the order still so clicks land where aimed. */
+  hovering = false;
+  untrack;
   destroy() {
-    clearInterval(this.timer);
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.untrack();
   }
   build() {
     const s = this.host.settings();
@@ -614,10 +731,27 @@ var Dashboard = class {
     const titles = el("div", "ss-grow");
     titles.append(el("div", "ss-title", "SoundSync"));
     this.sub = el("div", "ss-sub");
+    this.sub.setAttribute("aria-live", "polite");
     titles.append(this.sub);
     this.power = switchButton(s.enabled, "SoundSync on/off", (on) => this.host.update({ enabled: on }));
     head.append(logo(), titles, this.power);
     root.append(head);
+    if (this.mode === "compact" && !this.host.loadUi().hintSeen) {
+      const hint = el("div", "ss-hint");
+      const text = el(
+        "span",
+        void 0,
+        "SoundSync learns each person while they talk, so corrections appear after a few seconds. Your Discord volume sliders are never changed. Click a name for personal settings."
+      );
+      const close = el("button", void 0, "\xD7");
+      close.setAttribute("aria-label", "Dismiss");
+      close.onclick = () => {
+        hint.remove();
+        this.host.saveUi({ ...this.host.loadUi(), hintSeen: true });
+      };
+      hint.append(text, close);
+      root.append(hint);
+    }
     if (this.mode === "page") {
       const stats = el("div", "ss-stats");
       const stat = (label) => {
@@ -642,20 +776,23 @@ var Dashboard = class {
     tr.max = "100";
     tr.step = "1";
     tr.value = String(targetToPercent(s.targetDb));
+    tr.setAttribute("aria-label", "Target volume");
     tr.oninput = () => {
-      const db = percentToTarget(Number(tr.value));
       tv.textContent = `${tr.value}%`;
-      this.host.update({ targetDb: db });
+      this.host.update({ targetDb: percentToTarget(Number(tr.value)) });
     };
     this.targetRange = tr;
     this.targetValue = tv;
     target.append(tl, tr);
     root.append(target);
     const speed = el("div");
-    speed.append(Object.assign(el("div", "ss-label"), { textContent: "Reaction speed" }));
+    speed.append(el("div", "ss-label", "Reaction speed"));
     const seg = el("div", "ss-seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Reaction speed");
     for (const [id, p] of Object.entries(SMOOTHING)) {
       const b = el("button", void 0, p.label);
+      b.type = "button";
       b.setAttribute("aria-pressed", String(s.smoothing === id));
       b.title = id === "smooth" ? "Fewer jumps, slower to adapt" : id === "fast" ? "Adapts quickly, can jump more" : "Balanced";
       b.onclick = () => {
@@ -670,6 +807,8 @@ var Dashboard = class {
     const colhead = el("div", "ss-colhead");
     for (const t of ["Person", "In / out", "Correction", "Auto"]) colhead.append(el("span", void 0, t));
     this.list = el("div", "ss-list");
+    this.list.onmouseenter = () => this.hovering = true;
+    this.list.onmouseleave = () => this.hovering = false;
     this.empty = el("div", "ss-empty", "Join a voice channel to see who is in the call.");
     root.append(colhead, this.list, this.empty);
     if (this.mode === "page") {
@@ -678,7 +817,7 @@ var Dashboard = class {
       a.append(el("i"), "Incoming level");
       const b = el("span");
       b.append(el("i", "out"), "What you hear");
-      legend.append(a, b);
+      legend.append(a, b, el("span", void 0, "Click a name for personal settings."));
       root.append(legend);
       const adv = el("details", "ss-details");
       adv.append(el("summary", void 0, "Advanced"));
@@ -688,6 +827,7 @@ var Dashboard = class {
         this.slider("Max cut", 0, 30, s.maxCutDb, "dB", "How far a loud person can be turned down.", (v) => this.host.update({ maxCutDb: v }))
       );
       const reset = el("button", "ss-btn", "Reset learned levels");
+      reset.type = "button";
       reset.onclick = () => this.host.resetLearning();
       body.append(reset);
       adv.append(body);
@@ -696,7 +836,7 @@ var Dashboard = class {
         el(
           "div",
           "ss-note",
-          "Evens out how loud each person sounds, on your side only. Changes apply to the call only and never touch your saved Discord volume sliders; turning SoundSync off gives everyone their slider volume back. During a call, open this panel from the SoundSync button next to Voice Connected."
+          "Evens out how loud each person sounds, on your side only. Changes apply to the call only and never touch your saved Discord volume sliders; turning SoundSync off gives everyone their slider volume back. During a call, open the small panel with the SoundSync button next to Voice Connected, or Ctrl+Alt+S. Right-click a person for a quick Auto-balance switch."
         )
       );
     }
@@ -713,6 +853,7 @@ var Dashboard = class {
     r.max = String(max);
     r.step = "1";
     r.value = String(value);
+    r.setAttribute("aria-label", label);
     r.oninput = () => {
       v.textContent = `${r.value} ${unit}`;
       onChange(Number(r.value));
@@ -722,28 +863,72 @@ var Dashboard = class {
   }
   makeRow(id) {
     const row = el("div", "ss-row");
-    const name = el("div", "ss-name");
+    const name = el("button", "ss-name");
+    name.type = "button";
+    name.setAttribute("aria-expanded", "false");
     const dot = el("span", "ss-dot");
-    const label = el("span");
-    name.append(dot, label);
+    const trimTag = el("span", "ss-trimtag");
+    const label = el("span", "ss-nm");
+    name.append(dot, label, trimTag);
     const meters = el("div", "ss-meters");
     const inM = el("div", "ss-meter");
     const outM = el("div", "ss-meter out");
+    for (const [m, title] of [
+      [inM, "Incoming level"],
+      [outM, "What you hear"]
+    ]) {
+      m.setAttribute("role", "meter");
+      m.setAttribute("aria-label", title);
+      m.setAttribute("aria-valuemin", "0");
+      m.setAttribute("aria-valuemax", "100");
+      m.title = title;
+    }
     const inBar = el("i");
     const outBar = el("i");
     inM.append(inBar);
     outM.append(outBar);
     meters.append(inM, outM);
     const gain = el("div", "ss-gain");
-    const auto = switchButton(true, "Automatic volume for this person", (on) => {
-      const set = new Set(this.host.settings().excluded);
-      if (on) set.delete(id);
-      else set.add(id);
-      this.host.update({ excluded: [...set] });
-    }, true);
+    const auto = switchButton(true, "Auto-balance", (on) => this.host.setAuto(id, on), true);
     row.append(name, meters, gain, auto);
-    this.list.append(row);
-    return { row, dot, name: label, inBar, outBar, gain, auto, inDb: -120, outDb: -120 };
+    const detail = el("div", "ss-detail");
+    const tl = el("div", "ss-label");
+    const trimValue = el("span");
+    tl.append(el("span", void 0, "Personal target"), trimValue);
+    const trimRange = el("input", "ss-range");
+    trimRange.type = "range";
+    trimRange.min = String(-TRIM_RANGE_DB);
+    trimRange.max = String(TRIM_RANGE_DB);
+    trimRange.step = "1";
+    trimRange.setAttribute("aria-label", "Personal target");
+    trimRange.oninput = () => {
+      trimValue.textContent = trimText(Number(trimRange.value));
+      this.host.setTrim(id, Number(trimRange.value));
+    };
+    const actions = el("div", "ss-detail-actions");
+    const resetTrim = el("button", "ss-btn", "Same as everyone");
+    resetTrim.type = "button";
+    resetTrim.onclick = () => {
+      trimRange.value = "0";
+      trimValue.textContent = trimText(0);
+      this.host.setTrim(id, 0);
+    };
+    const relearn = el("button", "ss-btn", "Relearn this person");
+    relearn.type = "button";
+    relearn.title = "Forget what was learned, e.g. after a shout or a noise burst";
+    relearn.onclick = () => this.host.resetUser(id);
+    actions.append(resetTrim, relearn);
+    detail.append(tl, trimRange, el("div", "ss-note", "Keep this person a bit louder or quieter than everyone else."), actions);
+    name.onclick = () => {
+      this.openId = this.openId === id ? null : id;
+      for (const [rid, r] of this.rows) {
+        const open = rid === this.openId;
+        r.detail.classList.toggle("ss-show", open);
+        r.row.classList.toggle("ss-open", open);
+        r.name.parentElement?.setAttribute("aria-expanded", String(open));
+      }
+    };
+    return { row, detail, dot, name: label, trimTag, inMeter: inM, outMeter: outM, inBar, outBar, gain, auto, trimRange, trimValue, inDb: -120, outDb: -120 };
   }
   /** Reflect settings changed elsewhere (the other view). Leaves a slider alone while it is being dragged. */
   syncControls() {
@@ -755,6 +940,21 @@ var Dashboard = class {
       this.targetValue.textContent = `${pct}%`;
     }
   }
+  /** Recent speakers first, then by name. Re-sorted at most once a second. */
+  sortOrder(views, now) {
+    for (const v of views) if (v.speaking) this.lastSpoke.set(v.id, now);
+    const ids = new Set(views.map((v) => v.id));
+    const sameSet = this.order.length === ids.size && this.order.every((id) => ids.has(id));
+    if (sameSet && (this.hovering || this.openId !== null || now - this.lastSort < RESORT_MS)) return this.order;
+    this.lastSort = now;
+    const recent = (id) => now - (this.lastSpoke.get(id) ?? -Infinity) < SPEAKER_HOLD_MS;
+    this.order = [...ids].sort((a, b) => {
+      const ra = recent(a) ? 0 : 1;
+      const rb = recent(b) ? 0 : 1;
+      return ra - rb || this.host.name(a).localeCompare(this.host.name(b));
+    });
+    return this.order;
+  }
   refresh() {
     const now = performance.now();
     const decay = METER_DECAY_DB_PER_S * (now - this.last) / 1e3;
@@ -764,35 +964,54 @@ var Dashboard = class {
     const inCall = this.host.inCall();
     this.power.setAttribute("aria-checked", String(s.enabled));
     const speaking = views.filter((v) => v.speaking).length;
-    this.sub.textContent = !inCall ? "Not in a voice call" : !s.enabled ? "Off: Discord volumes in use" : `Balancing ${views.filter((v) => v.volume !== null).length} of ${views.length}`;
+    const balanced = views.filter((v) => v.volume !== null).length;
+    this.sub.textContent = !inCall ? "Not in a voice call" : !s.enabled ? "Off: Discord volumes in use" : `Balancing ${balanced} of ${views.length}`;
     if (this.statIn) this.statIn.textContent = String(views.length);
     if (this.statSpeaking) this.statSpeaking.textContent = String(speaking);
-    if (this.statBalanced) this.statBalanced.textContent = String(views.filter((v) => v.volume !== null).length);
+    if (this.statBalanced) this.statBalanced.textContent = String(balanced);
     this.syncControls();
-    const seen = /* @__PURE__ */ new Set();
-    const sorted = [...views].sort((a, b) => this.host.name(a.id).localeCompare(this.host.name(b.id)));
-    for (const v of sorted) {
-      seen.add(v.id);
-      const r = this.rows.get(v.id) ?? this.makeRow(v.id);
-      this.rows.set(v.id, r);
-      this.list.append(r.row);
+    const byId = new Map(views.map((v) => [v.id, v]));
+    for (const id of this.sortOrder(views, now)) {
+      const v = byId.get(id);
+      let r = this.rows.get(id);
+      if (!r) {
+        r = this.makeRow(id);
+        this.rows.set(id, r);
+      }
+      this.list.append(r.row, r.detail);
       const controlled = v.volume !== null;
       const outDb = v.inDb + (controlled ? v.gainDb : 0);
       r.inDb = Math.max(v.inDb, r.inDb - decay);
       r.outDb = Math.max(outDb, r.outDb - decay);
-      r.name.textContent = this.host.name(v.id);
+      const name = this.host.name(id);
+      r.name.textContent = name;
+      r.trimTag.textContent = v.trimDb ? `${v.trimDb > 0 ? "+" : ""}${v.trimDb}` : "";
+      r.trimTag.title = v.trimDb ? `Personal target: ${trimText(v.trimDb)}` : "";
       r.dot.classList.toggle("on", v.speaking);
-      r.inBar.style.width = `${meterPct(r.inDb)}%`;
-      r.outBar.style.width = `${meterPct(r.outDb)}%`;
-      r.gain.textContent = controlled ? `${fmtDb(v.gainDb)} dB` : "off";
-      r.gain.className = `ss-gain${controlled && v.gainDb > 0.5 ? " up" : controlled && v.gainDb < -0.5 ? " down" : ""}`;
+      const inPct = meterPct(r.inDb);
+      const outPct = meterPct(r.outDb);
+      r.inBar.style.width = `${inPct}%`;
+      r.outBar.style.width = `${outPct}%`;
+      r.inMeter.setAttribute("aria-valuenow", String(Math.round(inPct)));
+      r.outMeter.setAttribute("aria-valuenow", String(Math.round(outPct)));
+      const showDb = v.status === "balancing" || v.status === "limit";
+      r.gain.textContent = showDb ? `${fmtDb(v.gainDb)} dB${v.status === "limit" ? " \xB7 max" : ""}` : STATUS_TEXT[v.status];
+      r.gain.title = STATUS_HINT[v.status];
+      r.gain.className = `ss-gain${showDb && v.gainDb > 0.5 ? " up" : showDb && v.gainDb < -0.5 ? " down" : ""}`;
       r.row.classList.toggle("ss-off", !controlled);
       r.auto.setAttribute("aria-checked", String(!v.excluded));
+      r.auto.title = r.auto.ariaLabel = `Auto-balance ${name}`;
+      if (document.activeElement !== r.trimRange) {
+        r.trimRange.value = String(v.trimDb);
+        r.trimValue.textContent = trimText(v.trimDb);
+      }
     }
     for (const [id, r] of this.rows) {
-      if (seen.has(id)) continue;
+      if (byId.has(id)) continue;
       r.row.remove();
+      r.detail.remove();
       this.rows.delete(id);
+      if (this.openId === id) this.openId = null;
     }
     this.empty.style.display = views.length ? "none" : "";
   }
@@ -845,7 +1064,12 @@ var VoiceBar = class {
     const row = anchor?.parentElement ?? null;
     const b = this.button ?? this.makeButton();
     this.button = b;
-    b.classList.toggle("ss-disabled", !this.host.settings().enabled);
+    const enabled = this.host.settings().enabled;
+    const views = this.host.views();
+    const balancing = views.filter((v) => v.status === "balancing" || v.status === "limit").length;
+    b.classList.toggle("ss-disabled", !enabled);
+    b.classList.toggle("ss-active", enabled && balancing > 0);
+    b.title = !enabled ? "SoundSync: off (Ctrl+Alt+S)" : `SoundSync: balancing ${balancing} of ${views.length} (Ctrl+Alt+S)`;
     if (row) {
       b.classList.remove("ss-floating");
       if (b.parentElement !== row) row.insertBefore(b, anchor.nextSibling);
@@ -875,19 +1099,27 @@ var VoiceBar = class {
     this.dash = new Dashboard(this.host, "compact");
     const pop = document.createElement("div");
     pop.className = "ss-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "SoundSync");
+    this.dash.element.tabIndex = -1;
     pop.append(this.dash.element);
     pop.addEventListener("mousedown", (e) => e.stopPropagation());
     document.body.append(pop);
     this.pop = pop;
     this.place();
+    this.dash.element.focus();
+    this.button?.setAttribute("aria-expanded", "true");
     document.addEventListener("mousedown", this.onOutside, true);
     document.addEventListener("keydown", this.onKey, true);
   }
   close() {
     this.dash?.destroy();
     this.dash = null;
+    const hadFocus = !!this.pop?.contains(document.activeElement);
     this.pop?.remove();
     this.pop = null;
+    this.button?.setAttribute("aria-expanded", "false");
+    if (hadFocus && this.button?.isConnected) this.button.focus();
     document.removeEventListener("mousedown", this.onOutside, true);
     document.removeEventListener("keydown", this.onKey, true);
   }
@@ -897,7 +1129,10 @@ var VoiceBar = class {
     this.close();
   };
   onKey = (e) => {
-    if (e.key === "Escape") this.close();
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      this.close();
+    }
   };
   /** Above the button, kept inside the window. */
   place() {
@@ -916,6 +1151,8 @@ var VoiceBar = class {
 var NAME = "SoundSync";
 var TICK_MS = 100;
 var FORCE_EVERY_MS = 2e3;
+var FORCE_MIN_GAP_MS = 300;
+var FAILS_BEFORE_GIVING_UP = 30;
 var SETTINGS_VERSION = 2;
 function fmtDb2(db) {
   if (!Number.isFinite(db) || db <= -100) return "\u2013";
@@ -928,47 +1165,88 @@ var SoundSyncPlugin = class {
   busy = false;
   lastTick = 0;
   lastForce = 0;
+  forceSoon = false;
+  conn = null;
   views = [];
-  debug = false;
+  debugOn = false;
   lastDebug = 0;
-  warned = false;
+  fails = 0;
+  gaveUp = false;
   voiceBar = null;
+  dashboards = /* @__PURE__ */ new Set();
   saveTimer = null;
+  unsubscribe = null;
+  unpatchMenu = null;
   start() {
     this.voice = new DiscordVoice();
     this.ctl = new DesktopController(this.loadSettings());
+    BdApi.DOM.addStyle(STYLE_ID, CSS);
     if (!this.voice.available) {
       BdApi.UI.showToast("SoundSync: Discord internals not found. This Discord version may not be supported.", { type: "error" });
       BdApi.Logger.error(NAME, "MediaEngineStore or UserStore not found");
       return;
     }
     this.timer = setInterval(() => void this.tick(), TICK_MS);
-    this.addStyle();
+    this.unsubscribe = this.voice.onMediaChange(() => {
+      this.forceSoon = true;
+    });
     this.voiceBar = new VoiceBar(this.host);
-    window.__soundsync = {
-      status: () => this.printStatus(),
-      debug: (on = true) => {
-        this.debug = on;
-        return `debug ${on ? "on" : "off"}`;
-      },
-      settings: () => ({ ...this.ctl.current }),
-      open: () => this.voiceBar?.toggle()
-    };
-    BdApi.Logger.info(NAME, `started (${this.ctl.current.enabled ? "on" : "off"}, target ${this.ctl.current.targetDb} dB)`);
+    this.patchUserMenu();
+    document.addEventListener("keydown", this.onHotkey, true);
+    BdApi.Logger.info(NAME, `started (${this.ctl.current.enabled ? "on" : "off"}). Console: BdApi.Plugins.get('SoundSync').instance.help()`);
   }
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.unpatchMenu?.();
+    this.unpatchMenu = null;
+    document.removeEventListener("keydown", this.onHotkey, true);
     this.restore(this.ctl?.releaseAll() ?? []);
     this.voiceBar?.destroy();
     this.voiceBar = null;
+    for (const d of [...this.dashboards]) d.destroy();
+    this.dashboards.clear();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.save();
     }
-    document.getElementById(STYLE_ID)?.remove();
-    delete window.__soundsync;
+    BdApi.DOM.removeStyle(STYLE_ID);
+    this.views = [];
+    this.conn = null;
   }
+  // ---- console helpers: BdApi.Plugins.get('SoundSync').instance.<name>() ----
+  help() {
+    console.log(
+      [
+        "SoundSync console commands (const ss = BdApi.Plugins.get('SoundSync').instance):",
+        "  ss.status()      current settings and a table of everyone in the call",
+        "  ss.debug()       print that table every second (ss.debug(false) to stop)",
+        "  ss.open()        open or close the in-call panel (also Ctrl+Alt+S)"
+      ].join("\n")
+    );
+  }
+  status() {
+    const s = this.ctl.current;
+    console.log(`[SoundSync] ${s.enabled ? "ON" : "OFF"}, target ${s.targetDb} dB, boost \u2264 ${s.maxBoostDb} dB, cut \u2264 ${s.maxCutDb} dB, ${s.smoothing}`);
+    console.table(Object.fromEntries(this.views.map((v) => [this.voice.name(v.id), this.row(v)])));
+  }
+  debug(on = true) {
+    this.debugOn = on;
+    return `debug ${on ? "on" : "off"}`;
+  }
+  open() {
+    this.voiceBar?.toggle();
+  }
+  onHotkey = (e) => {
+    if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.code === "KeyS") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.voice.inCall()) this.voiceBar?.toggle();
+      else BdApi.UI.showToast("SoundSync: join a voice channel first.");
+    }
+  };
   // ---- loop ----
   async tick() {
     if (this.busy) return;
@@ -981,23 +1259,40 @@ var SoundSyncPlugin = class {
       if (!conn || !this.voice.inCall()) {
         this.ctl.releaseAll();
         this.views = [];
+        this.conn = null;
+        this.fails = 0;
         return;
       }
+      const newConn = conn !== this.conn;
+      this.conn = conn;
       const readings = this.voice.readings(await this.voice.stats(conn));
-      const force = now - this.lastForce >= FORCE_EVERY_MS;
-      if (force) this.lastForce = now;
+      const force = newConn || now - this.lastForce >= FORCE_EVERY_MS || this.forceSoon && now - this.lastForce >= FORCE_MIN_GAP_MS;
+      if (force) {
+        this.lastForce = now;
+        this.forceSoon = false;
+      }
       const r = this.ctl.step(readings, dt, force);
       for (const { id, volume } of r.set) conn.setLocalVolume(id, volume);
       for (const id of r.restore) conn.setLocalVolume(id, this.voice.discordVolume(id));
       this.views = r.views;
-      this.warned = false;
-      if (this.debug && now - this.lastDebug >= 1e3) {
+      if (this.gaveUp) {
+        this.gaveUp = false;
+        BdApi.UI.showToast("SoundSync is working again.", { type: "success" });
+      }
+      this.fails = 0;
+      if (this.debugOn && now - this.lastDebug >= 1e3) {
         this.lastDebug = now;
-        console.table(Object.fromEntries(this.views.map((v) => [this.voice.name(v.id), this.row(v)])));
+        this.status();
       }
     } catch (e) {
-      if (!this.warned) BdApi.Logger.warn(NAME, "tick failed", e);
-      this.warned = true;
+      this.fails++;
+      if (this.fails === 1) BdApi.Logger.warn(NAME, "tick failed", e);
+      if (this.fails === FAILS_BEFORE_GIVING_UP && !this.gaveUp) {
+        this.gaveUp = true;
+        this.restore(this.ctl.releaseAll());
+        this.views = [];
+        BdApi.UI.showToast("SoundSync can't read the call right now. Everyone is back to their Discord volume.", { type: "warning" });
+      }
     } finally {
       this.busy = false;
     }
@@ -1016,33 +1311,60 @@ var SoundSyncPlugin = class {
   }
   row(v) {
     return {
+      status: v.status,
       "in dB": fmtDb2(v.inDb),
       "gain dB": fmtDb2(v.gainDb),
+      "trim dB": v.trimDb,
       volume: v.volume === null ? "Discord" : v.volume.toFixed(1),
-      speaking: v.speaking,
-      excluded: v.excluded
+      speaking: v.speaking
     };
   }
-  printStatus() {
-    const s = this.ctl.current;
-    console.log(`[SoundSync] ${s.enabled ? "ON" : "OFF"}, target ${s.targetDb} dB, boost \u2264 ${s.maxBoostDb} dB, cut \u2264 ${s.maxCutDb} dB`);
-    console.table(Object.fromEntries(this.views.map((v) => [this.voice.name(v.id), this.row(v)])));
+  // ---- user context menu ----
+  patchUserMenu() {
+    const CM = BdApi.ContextMenu;
+    if (!CM?.patch || !CM.buildItem) return;
+    try {
+      this.unpatchMenu = CM.patch("user-context", (tree, props) => {
+        const id = props?.user?.id;
+        if (!id) return;
+        const v = this.views.find((x) => x.id === id);
+        if (!v) return;
+        const auto = !this.ctl.current.excluded.includes(id);
+        const items = [
+          CM.buildItem({ type: "separator" }),
+          CM.buildItem({
+            type: "toggle",
+            id: "soundsync-auto",
+            label: "SoundSync auto-balance",
+            checked: auto,
+            action: () => this.setAuto(id, !auto)
+          }),
+          CM.buildItem({
+            type: "text",
+            id: "soundsync-info",
+            label: v.volume === null ? `SoundSync: ${v.status}` : `SoundSync: ${fmtDb2(v.gainDb)} dB (${v.status})`,
+            disabled: true
+          })
+        ];
+        const children = tree?.props?.children;
+        if (Array.isArray(children)) children.push(...items);
+        else if (tree?.props) tree.props.children = [children, ...items];
+      });
+    } catch (e) {
+      BdApi.Logger.warn(NAME, "context menu patch failed", e);
+    }
+  }
+  setAuto(id, on) {
+    const set = new Set(this.ctl.current.excluded);
+    if (on) set.delete(id);
+    else set.add(id);
+    this.update({ excluded: [...set] });
   }
   // ---- settings ----
   loadSettings() {
     const saved = BdApi.Data.load(NAME, "settings") ?? {};
     const kept = saved.version === SETTINGS_VERSION ? saved : { enabled: saved.enabled, excluded: saved.excluded };
-    const out = { ...DEFAULT_DESKTOP_SETTINGS };
-    for (const [k, v] of Object.entries(kept)) if (v !== void 0 && k in out) out[k] = v;
-    out.levelIsPostVolume = DEFAULT_DESKTOP_SETTINGS.levelIsPostVolume;
-    return out;
-  }
-  addStyle() {
-    document.getElementById(STYLE_ID)?.remove();
-    const style = document.createElement("style");
-    style.id = STYLE_ID;
-    style.textContent = CSS;
-    document.head.append(style);
+    return sanitizeDesktopSettings(kept);
   }
   save() {
     this.saveTimer = null;
@@ -1053,12 +1375,16 @@ var SoundSyncPlugin = class {
     this.ctl.setSettings(patch);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.save(), 400);
-    if (wasEnabled && !this.ctl.current.enabled) this.restore(this.ctl.releaseAll());
+    if (wasEnabled && !this.ctl.current.enabled) {
+      this.restore(this.ctl.releaseAll());
+      BdApi.UI.showToast("SoundSync off: everyone is back to their Discord volume.");
+    } else if (!wasEnabled && this.ctl.current.enabled) {
+      BdApi.UI.showToast("SoundSync on.");
+    }
   }
   getSettingsPanel() {
-    if (!document.getElementById(STYLE_ID)) this.addStyle();
-    const dash = new Dashboard(this.host, "page");
-    return dash.element;
+    BdApi.DOM.addStyle(STYLE_ID, CSS);
+    return new Dashboard(this.host, "page").element;
   }
   host = {
     settings: () => this.ctl.current,
@@ -1066,7 +1392,28 @@ var SoundSyncPlugin = class {
     views: () => this.views,
     name: (id) => this.voice.name(id),
     inCall: () => this.voice?.inCall() ?? false,
-    resetLearning: () => this.ctl.resetLearning()
+    resetLearning: () => {
+      this.ctl.resetLearning();
+      BdApi.UI.showToast("Learned levels reset. SoundSync relearns everyone as they talk.");
+    },
+    resetUser: (id) => {
+      this.ctl.resetUser(id);
+      BdApi.UI.showToast(`${this.voice.name(id)}: relearning.`);
+    },
+    setTrim: (id, db) => {
+      const trims = { ...this.ctl.current.trims };
+      const t = Math.max(-TRIM_RANGE_DB, Math.min(TRIM_RANGE_DB, Math.round(db)));
+      if (t) trims[id] = t;
+      else delete trims[id];
+      this.update({ trims });
+    },
+    setAuto: (id, on) => this.setAuto(id, on),
+    loadUi: () => BdApi.Data.load(NAME, "ui") ?? {},
+    saveUi: (data) => BdApi.Data.save(NAME, "ui", data),
+    track: (d) => {
+      this.dashboards.add(d);
+      return () => this.dashboards.delete(d);
+    }
   };
 };
 module.exports = module.exports.default;

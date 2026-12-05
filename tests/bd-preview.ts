@@ -1,39 +1,54 @@
 // Dev-only preview of the BetterDiscord dashboard with simulated participants.
 // Build: npx esbuild tests/bd-preview.ts --bundle --outfile=dist/bd-preview.js
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettings, type UserView } from '../betterdiscord/src/core';
+import { DesktopController, type UserView } from '../betterdiscord/src/core';
 import { CSS, Dashboard, type DashboardHost } from '../betterdiscord/src/ui';
 
 const style = document.createElement('style');
 style.textContent = CSS;
 document.head.append(style);
 
-let settings: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS };
+const ctl = new DesktopController();
 const people = [
-  { id: '1', name: 'Alex', base: -6 },
-  { id: '2', name: 'Sam', base: -18 },
-  { id: '3', name: 'Noa', base: -10 },
-  { id: '4', name: 'Robin with a very long display name', base: -14 },
+  { id: '100000000000000001', name: 'Alex', base: -6 },
+  { id: '100000000000000002', name: 'Sam', base: -24 },
+  { id: '100000000000000003', name: 'Noa', base: -10 },
+  { id: '100000000000000004', name: 'Robin with a very long display name', base: -14, muted: true },
 ];
 let views: UserView[] = [];
+let ui: Record<string, unknown> = {};
 setInterval(() => {
   const t = performance.now() / 1000;
-  views = people.map((p, i) => {
-    const speaking = Math.sin(t * 0.7 + i * 1.7) > 0.2;
-    const inDb = speaking ? p.base + Math.sin(t * 9 + i) * 4 : -120;
-    const excluded = settings.excluded.includes(p.id);
-    const control = settings.enabled && !excluded;
-    const gainDb = Math.max(-settings.maxCutDb, Math.min(settings.maxBoostDb, settings.targetDb - p.base));
-    return { id: p.id, measuredDb: inDb, inDb, gainDb, volume: control ? 100 : null, speaking, excluded };
+  const readings = people.map((p, i) => {
+    const speaking = Math.sin(t * 0.7 + i * 1.7) > 0.1;
+    const level = speaking ? Math.pow(10, (p.base + (Math.random() - 0.5) * 8) / 20) : 0;
+    return { id: p.id, level, discordVolume: 100, muted: !!p.muted, discordSpeaking: speaking };
   });
+  views = ctl.step(readings, 100).views;
 }, 100);
 
 const host: DashboardHost = {
-  settings: () => settings,
-  update: (patch) => (settings = { ...settings, ...patch }),
+  settings: () => ctl.current,
+  update: (patch) => ctl.setSettings(patch),
   views: () => views,
   name: (id) => people.find((p) => p.id === id)?.name ?? id,
   inCall: () => true,
-  resetLearning: () => {},
+  resetLearning: () => ctl.resetLearning(),
+  resetUser: (id) => ctl.resetUser(id),
+  setTrim: (id, db) => {
+    const trims = { ...ctl.current.trims };
+    if (db) trims[id] = db;
+    else delete trims[id];
+    ctl.setSettings({ trims });
+  },
+  setAuto: (id, on) => {
+    const set = new Set(ctl.current.excluded);
+    if (on) set.delete(id);
+    else set.add(id);
+    ctl.setSettings({ excluded: [...set] });
+  },
+  loadUi: () => ui,
+  saveUi: (d) => (ui = d),
+  track: () => () => {},
 };
 document.getElementById('page')!.append(new Dashboard(host, 'page').element);
 document.getElementById('compact')!.append(new Dashboard(host, 'compact').element);

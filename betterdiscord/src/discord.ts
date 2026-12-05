@@ -19,6 +19,7 @@ export class DiscordVoice {
   private media = BdApi.Webpack.getStore('MediaEngineStore');
   private users = BdApi.Webpack.getStore('UserStore');
   private channel = BdApi.Webpack.getStore('SelectedChannelStore');
+  private speaking = BdApi.Webpack.getStore('SpeakingStore');
 
   /** True when every internal we rely on was found. */
   get available(): boolean {
@@ -51,6 +52,23 @@ export class DiscordVoice {
 
   isLocalMuted(userId: string): boolean {
     return !!this.media?.isLocalMute?.(userId);
+  }
+
+  /** Discord's own voice activity, or undefined if the store isn't available. */
+  isSpeaking(userId: string): boolean | undefined {
+    const v = this.speaking?.isSpeaking?.(userId);
+    return typeof v === 'boolean' ? v : undefined;
+  }
+
+  /**
+   * Calls `fn` when Discord's media state changes (a slider moved, someone
+   * joined, volumes were reapplied). Returns a function that unsubscribes.
+   */
+  onMediaChange(fn: () => void): () => void {
+    const store = this.media;
+    if (!store?.addChangeListener) return () => {};
+    store.addChangeListener(fn);
+    return () => store.removeChangeListener?.(fn);
   }
 
   name(userId: string): string {
@@ -90,6 +108,7 @@ export class DiscordVoice {
         level: audio.audioLevel!,
         discordVolume: this.discordVolume(id),
         muted: this.isLocalMuted(id),
+        discordSpeaking: this.isSpeaking(id),
       });
     }
     return out;

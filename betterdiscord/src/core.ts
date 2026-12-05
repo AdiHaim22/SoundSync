@@ -29,6 +29,8 @@ export interface DesktopSettings {
   smoothing: SmoothingId;
   /** User IDs left at Discord's own volume. */
   excluded: string[];
+  /** Personal target offset per user ID, in dB (louder or quieter than everyone else). */
+  trims: Record<string, number>;
   /** audioLevel includes the volume we set (false on Discord desktop as of 2026-12). */
   levelIsPostVolume: boolean;
 }
@@ -52,8 +54,39 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   maxCutDb: 12,
   smoothing: 'normal',
   excluded: [],
+  trims: {},
   levelIsPostVolume: false,
 };
+
+export const TARGET_RANGE_DB = { min: -30, max: 0 } as const;
+export const TRIM_RANGE_DB = 6;
+const SNOWFLAKE = /^\d{17,20}$/;
+
+const clampNum = (v: unknown, min: number, max: number, fallback: number) =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+
+/** Repairs settings loaded from disk: wrong types or out-of-range values fall back to defaults. */
+export function sanitizeDesktopSettings(raw: unknown): DesktopSettings {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_DESKTOP_SETTINGS;
+  const trims: Record<string, number> = {};
+  if (r.trims && typeof r.trims === 'object') {
+    for (const [id, v] of Object.entries(r.trims as Record<string, unknown>)) {
+      const t = clampNum(v, -TRIM_RANGE_DB, TRIM_RANGE_DB, 0);
+      if (SNOWFLAKE.test(id) && t !== 0) trims[id] = t;
+    }
+  }
+  return {
+    enabled: typeof r.enabled === 'boolean' ? r.enabled : d.enabled,
+    targetDb: clampNum(r.targetDb, TARGET_RANGE_DB.min, TARGET_RANGE_DB.max, d.targetDb),
+    maxBoostDb: clampNum(r.maxBoostDb, 0, 6, d.maxBoostDb),
+    maxCutDb: clampNum(r.maxCutDb, 0, 30, d.maxCutDb),
+    smoothing: typeof r.smoothing === 'string' && r.smoothing in SMOOTHING ? (r.smoothing as SmoothingId) : d.smoothing,
+    excluded: Array.isArray(r.excluded) ? [...new Set(r.excluded.filter((x): x is string => typeof x === 'string' && SNOWFLAKE.test(x)))] : [],
+    trims,
+    levelIsPostVolume: d.levelIsPostVolume,
+  };
+}
 
 export interface UserReading {
   id: string;
@@ -63,7 +96,16 @@ export interface UserReading {
   discordVolume: number;
   /** Locally muted in Discord: never touched. */
   muted?: boolean;
+  /**
+   * Discord's own voice activity for this user. When it says false, the sample is
+   * treated as silence, so typing or breathing between phrases can't move the level.
+   * Undefined = unknown, use the level alone.
+   */
+  discordSpeaking?: boolean;
 }
+
+/** Why a row is (or isn't) being corrected, for the UI. */
+export type UserStatus = 'balancing' | 'learning' | 'limit' | 'off' | 'excluded' | 'muted';
 
 export interface UserView {
   id: string;
@@ -76,6 +118,9 @@ export interface UserView {
   volume: number | null;
   speaking: boolean;
   excluded: boolean;
+  status: UserStatus;
+  /** Personal target offset, dB. */
+  trimDb: number;
 }
 
 export interface StepResult {
@@ -129,9 +174,12 @@ export class DesktopController {
   private normalizer: Normalizer;
   /** Volume we last sent, per user. Presence means "we control this user". */
   private applied = new Map<string, number>();
+  /** Users Discord has reported as speaking at least once: only then is its "not speaking" trusted. */
+  private vadSeen = new Set<string>();
 
   constructor(settings: Partial<DesktopSettings> = {}) {
-    this.settings = { ...DEFAULT_DESKTOP_SETTINGS, ...settings };
+    this.settings = sanitizeDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...settings });
+    if (settings.levelIsPostVolume !== undefined) this.settings.levelIsPostVolume = settings.levelIsPostVolume;
     this.normalizer = new Normalizer(normalizerConfigFor(this.settings));
   }
 
@@ -140,7 +188,8 @@ export class DesktopController {
   }
 
   setSettings(patch: Partial<DesktopSettings>): void {
-    this.settings = { ...this.settings, ...patch };
+    this.settings = sanitizeDesktopSettings({ ...this.settings, ...patch, levelIsPostVolume: undefined });
+    if (patch.levelIsPostVolume !== undefined) this.settings.levelIsPostVolume = patch.levelIsPostVolume;
     this.normalizer.setConfig(normalizerConfigFor(this.settings));
   }
 
@@ -161,6 +210,11 @@ export class DesktopController {
     for (const id of this.normalizer.ids()) this.normalizer.remove(id);
   }
 
+  /** Forget what was learned about one person (e.g. after a shout or a noise burst). */
+  resetUser(id: string): void {
+    this.normalizer.remove(id);
+  }
+
   /**
    * One tick. `force` resends every controlled volume, in case Discord reapplied
    * its own value (slider moved, reconnect).
@@ -168,6 +222,7 @@ export class DesktopController {
   step(readings: UserReading[], dtMs: number, force = false): StepResult {
     const s = this.settings;
     const excluded = new Set(s.excluded);
+    const maxGainDb = Math.min(s.maxBoostDb, volumeToDb(MAX_VOLUME));
     const result: StepResult = { set: [], restore: [], views: [] };
     const present = new Set<string>();
     const frames = Math.max(1, Math.round((Math.min(dtMs, 500) / 1000) * SAMPLE_RATE));
@@ -185,9 +240,14 @@ export class DesktopController {
         : Number.isFinite(volumeDb)
           ? Math.max(SILENCE_DB, measuredDb - volumeDb)
           : SILENCE_DB;
-      const amp = inDb > SILENCE_DB ? dbToLinear(inDb) : 0;
+      if (r.discordSpeaking) this.vadSeen.add(r.id);
+      const voiced = !(r.discordSpeaking === false && this.vadSeen.has(r.id));
+      const amp = voiced && inDb > SILENCE_DB ? dbToLinear(inDb) : 0;
+      const trimDb = s.trims[r.id] ?? 0;
+      this.normalizer.setOverrides(r.id, trimDb ? { targetDb: s.targetDb + trimDb } : null);
       const gainDb = this.normalizer.processStats(r.id, { meanSquare: amp * amp, peak: amp, frames });
-      const speaking = this.normalizer.state(r.id)?.active ?? false;
+      const st = this.normalizer.state(r.id);
+      const speaking = st?.active ?? false;
 
       const control = s.enabled && !isExcluded && !r.muted;
       if (control) {
@@ -201,6 +261,15 @@ export class DesktopController {
         result.restore.push(r.id);
       }
 
+      let status: UserStatus;
+      if (r.muted) status = 'muted';
+      else if (isExcluded) status = 'excluded';
+      else if (!s.enabled) status = 'off';
+      else if (st?.speechDb == null) status = 'learning';
+      // At the limit once the applied correction has actually reached it (not while still ramping).
+      else if (st.gainDb >= maxGainDb - 0.5 || st.gainDb <= -s.maxCutDb + 0.5) status = 'limit';
+      else status = 'balancing';
+
       result.views.push({
         id: r.id,
         measuredDb,
@@ -209,12 +278,15 @@ export class DesktopController {
         volume: this.applied.get(r.id) ?? null,
         speaking,
         excluded: isExcluded,
+        status,
+        trimDb,
       });
     }
 
     // Left the call: nothing to restore on a connection that no longer has them.
     for (const id of this.applied.keys()) if (!present.has(id)) this.applied.delete(id);
     for (const id of this.normalizer.ids()) if (!present.has(id)) this.normalizer.remove(id);
+    for (const id of this.vadSeen) if (!present.has(id)) this.vadSeen.delete(id);
     return result;
   }
 }

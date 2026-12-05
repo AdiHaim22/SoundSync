@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DesktopController, MAX_VOLUME, dbToVolume, volumeToDb, type UserReading } from '../betterdiscord/src/core';
+import { DEFAULT_DESKTOP_SETTINGS, DesktopController, MAX_VOLUME, dbToVolume, sanitizeDesktopSettings, volumeToDb, type UserReading } from '../betterdiscord/src/core';
 
 const A = '111111111111111111';
 const B = '222222222222222222';
@@ -120,5 +120,75 @@ describe('noisy peak-like levels', () => {
     const mean = vols.reduce((a, b) => a + b, 0) / vols.length;
     expect(mean).toBeGreaterThan(-6);
     expect(mean).toBeLessThan(-2.5);
+  });
+});
+
+describe('settings sanitizing', () => {
+  it('repairs bad saved values instead of crashing', () => {
+    const s = sanitizeDesktopSettings({ targetDb: 'loud', maxCutDb: -5, maxBoostDb: 50, smoothing: 'warp', excluded: ['x', A, A], trims: { [A]: 99, bad: 3 } });
+    expect(s.targetDb).toBe(DEFAULT_DESKTOP_SETTINGS.targetDb);
+    expect(s.maxCutDb).toBe(0);
+    expect(s.maxBoostDb).toBe(6);
+    expect(s.smoothing).toBe('normal');
+    expect(s.excluded).toEqual([A]);
+    expect(s.trims).toEqual({ [A]: 6 });
+    expect(() => new DesktopController(s)).not.toThrow();
+  });
+  it('handles garbage', () => {
+    expect(sanitizeDesktopSettings(null)).toEqual(DEFAULT_DESKTOP_SETTINGS);
+  });
+});
+
+describe('status, trims and voice activity', () => {
+  const read = (id: string, db: number, extra: Partial<UserReading> = {}): UserReading => ({ id, level: amp(db), discordVolume: 100, ...extra });
+
+  it('reports learning, then balancing, then limit', () => {
+    const ctl = new DesktopController({ targetDb: -12, maxBoostDb: 6 });
+    expect(ctl.step([read(A, -14)], 100).views[0].status).toBe('learning');
+    let r = ctl.step([read(A, -14)], 100);
+    for (let i = 0; i < 30; i++) r = ctl.step([read(A, -14)], 100);
+    expect(r.views[0].status).toBe('balancing');
+    for (let i = 0; i < 40; i++) r = ctl.step([read(B, -40)], 100);
+    expect(r.views[0].status).toBe('limit');
+  });
+
+  it('reports muted, excluded and off', () => {
+    const ctl = new DesktopController({ excluded: [B] });
+    const r = ctl.step([read(A, -10, { muted: true }), read(B, -10)], 100);
+    expect(r.views.map((v) => v.status)).toEqual(['muted', 'excluded']);
+    ctl.setSettings({ enabled: false });
+    expect(ctl.step([read(A, -10)], 100).views[0].status).toBe('off');
+  });
+
+  it('a personal trim shifts that person only', () => {
+    const ctl = new DesktopController({ targetDb: -12, trims: { [A]: 4 } });
+    const { volumes } = run(ctl, { [A]: -12, [B]: -12 }, 10);
+    expect(volumeToDb(volumes[A]) - volumeToDb(volumes[B])).toBeCloseTo(4, 0);
+  });
+
+  it('ignores level while Discord says not speaking (after it has seen speech)', () => {
+    const ctl = new DesktopController({ targetDb: -12 });
+    for (let i = 0; i < 40; i++) ctl.step([read(A, -12, { discordSpeaking: true })], 100);
+    const before = ctl.step([read(A, -12, { discordSpeaking: true })], 100).views[0].gainDb;
+    let r = ctl.step([read(A, -2, { discordSpeaking: false })], 100);
+    for (let i = 0; i < 40; i++) r = ctl.step([read(A, -2, { discordSpeaking: false })], 100);
+    expect(r.views[0].gainDb).toBeCloseTo(before, 1);
+  });
+
+  it('does not trust a never-true speaking hint', () => {
+    const ctl = new DesktopController({ targetDb: -12 });
+    let r = ctl.step([read(A, -20, { discordSpeaking: false })], 100);
+    for (let i = 0; i < 40; i++) r = ctl.step([read(A, -20, { discordSpeaking: false })], 100);
+    expect(r.views[0].gainDb).toBeGreaterThan(3);
+  });
+
+  it('resetUser forgets one person only', () => {
+    const ctl = new DesktopController({ targetDb: -12 });
+    let r = ctl.step([read(A, -20), read(B, -20)], 100);
+    for (let i = 0; i < 40; i++) r = ctl.step([read(A, -20), read(B, -20)], 100);
+    ctl.resetUser(A);
+    r = ctl.step([read(A, -120), read(B, -120)], 100);
+    expect(r.views[0].gainDb).toBe(0);
+    expect(r.views[1].gainDb).toBeGreaterThan(3);
   });
 });
