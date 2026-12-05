@@ -6,13 +6,15 @@
 // is never written, and it is put back on disable, exclude, leave and stop.
 // Nothing is recorded or sent anywhere.
 
-import { DEFAULT_DESKTOP_SETTINGS, DesktopController, type DesktopSettings, type UserView } from './core';
+import { DEFAULT_DESKTOP_SETTINGS, DesktopController, SMOOTHING, type DesktopSettings, type SmoothingId, type UserView } from './core';
 import { DiscordVoice } from './discord';
 
 const NAME = 'SoundSync';
 const TICK_MS = 100;
 /** Resend every controlled volume this often, in case Discord reapplied its own. */
 const FORCE_EVERY_MS = 2000;
+/** Bump when defaults change in a way saved settings must not override. */
+const SETTINGS_VERSION = 2;
 
 function fmtDb(db: number): string {
   if (!Number.isFinite(db) || db <= -100) return '–';
@@ -126,14 +128,21 @@ export default class SoundSyncPlugin {
   // ---- settings ----
 
   private loadSettings(): DesktopSettings {
-    const saved = BdApi.Data.load(NAME, 'settings') as Partial<DesktopSettings> | undefined;
-    return { ...DEFAULT_DESKTOP_SETTINGS, ...(saved ?? {}) };
+    const saved = (BdApi.Data.load(NAME, 'settings') ?? {}) as Partial<DesktopSettings> & { version?: number };
+    // v1 had a wrong level model and too low a target: keep only the user's on/off and exclusions.
+    const kept: Partial<DesktopSettings> =
+      saved.version === SETTINGS_VERSION ? saved : { enabled: saved.enabled, excluded: saved.excluded };
+    const out = { ...DEFAULT_DESKTOP_SETTINGS };
+    for (const [k, v] of Object.entries(kept)) if (v !== undefined && k in out) (out as Record<string, unknown>)[k] = v;
+    // Internal, not a user setting.
+    out.levelIsPostVolume = DEFAULT_DESKTOP_SETTINGS.levelIsPostVolume;
+    return out;
   }
 
   private update(patch: Partial<DesktopSettings>): void {
     const wasEnabled = this.ctl.current.enabled;
     this.ctl.setSettings(patch);
-    BdApi.Data.save(NAME, 'settings', this.ctl.current);
+    BdApi.Data.save(NAME, 'settings', { ...this.ctl.current, version: SETTINGS_VERSION });
     if (wasEnabled && !this.ctl.current.enabled) this.restore(this.ctl.releaseAll());
   }
 
@@ -179,10 +188,27 @@ export default class SoundSyncPlugin {
     note.textContent =
       'Evens out how loud each person sounds, on your side only. Changes are applied to the call only and never saved to your Discord volume sliders; turning SoundSync off gives everyone their slider volume back.';
 
+    const choice = (label: string, options: [string, string][], value: string, onChange: (v: string) => void) => {
+      const l = document.createElement('label');
+      l.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px';
+      const sel = document.createElement('select');
+      sel.style.cssText = 'padding:4px 8px;border-radius:4px;background:var(--input-background,#1e1f22);color:var(--text-normal);border:0';
+      for (const [v, text] of options) sel.add(new Option(text, v, false, v === value));
+      sel.onchange = () => onChange(sel.value);
+      l.append(label, sel);
+      return l;
+    };
+
     const s = this.ctl.current;
     root.append(
       toggle('Enabled', s.enabled, (on) => this.update({ enabled: on })),
-      slider('Target level', -40, -6, s.targetDb, 'dB', (v) => this.update({ targetDb: v })),
+      slider('Target level (higher = everyone louder)', -30, 0, s.targetDb, 'dB', (v) => this.update({ targetDb: v })),
+      choice(
+        'Reaction speed (Smooth = fewer jumps, slower to adapt)',
+        Object.entries(SMOOTHING).map(([id, p]) => [id, p.label]),
+        s.smoothing,
+        (v) => this.update({ smoothing: v as SmoothingId }),
+      ),
       slider('Max boost (Discord allows up to +6)', 0, 6, s.maxBoostDb, 'dB', (v) => this.update({ maxBoostDb: v })),
       slider('Max cut', 0, 30, s.maxCutDb, 'dB', (v) => this.update({ maxCutDb: v })),
     );

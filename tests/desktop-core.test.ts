@@ -5,14 +5,15 @@ const A = '111111111111111111';
 const B = '222222222222222222';
 const amp = (db: number) => Math.pow(10, db / 20);
 
-/** Simulates Discord: audioLevel = input level * applied volume (post-volume). */
+/** Simulates Discord: audioLevel is the input level (pre-volume), or input * volume when post-volume. */
 function run(ctl: DesktopController, inputs: Record<string, number>, seconds: number, discordVolume = 100) {
+  const post = ctl.current.levelIsPostVolume;
   const volumes: Record<string, number> = {};
   let last = ctl.step([], 100);
   for (let t = 0; t < seconds * 10; t++) {
     const readings: UserReading[] = Object.entries(inputs).map(([id, db]) => ({
       id,
-      level: Math.min(1, amp(db) * ((volumes[id] ?? discordVolume) / 100)),
+      level: Math.min(1, amp(db) * (post ? (volumes[id] ?? discordVolume) / 100 : 1)),
       discordVolume,
     }));
     last = ctl.step(readings, 100);
@@ -34,17 +35,23 @@ describe('volume units', () => {
 describe('DesktopController', () => {
   it('brings a loud and a quiet talker toward the same output level', () => {
     const ctl = new DesktopController({ targetDb: -20, maxBoostDb: 6, maxCutDb: 18 });
-    const { volumes } = run(ctl, { [A]: -8, [B]: -24 }, 6);
+    const { volumes } = run(ctl, { [A]: -8, [B]: -24 }, 10);
     const outA = -8 + volumeToDb(volumes[A]);
     const outB = -24 + volumeToDb(volumes[B]);
     expect(outA).toBeCloseTo(-20, 0);
     expect(outB).toBeCloseTo(-20, 0);
   });
 
-  it('compensates for its own volume (no runaway with a post-volume level)', () => {
+  it('ignores Discord slider volume when the level is pre-volume', () => {
     const ctl = new DesktopController({ targetDb: -20 });
-    const first = run(ctl, { [A]: -10 }, 6).volumes[A];
-    const later = run(ctl, { [A]: -10 }, 6).volumes[A];
+    const { volumes } = run(ctl, { [A]: -10 }, 8, 18);
+    expect(volumeToDb(volumes[A])).toBeCloseTo(-10, 0);
+  });
+
+  it('compensates for its own volume when the level is post-volume', () => {
+    const ctl = new DesktopController({ targetDb: -20, levelIsPostVolume: true });
+    const first = run(ctl, { [A]: -10 }, 10).volumes[A];
+    const later = run(ctl, { [A]: -10 }, 10).volumes[A];
     expect(volumeToDb(later)).toBeCloseTo(volumeToDb(first), 0);
     expect(volumeToDb(later)).toBeCloseTo(-10, 0);
   });
@@ -90,5 +97,28 @@ describe('DesktopController', () => {
     run(ctl, { [A]: -10, [B]: -10 }, 1);
     ctl.step([{ id: B, level: amp(-10), discordVolume: 100 }], 100);
     expect(ctl.controlled()).toEqual([B]);
+  });
+});
+
+describe('noisy peak-like levels', () => {
+  it('keeps the volume steady while speech level fluctuates', () => {
+    const ctl = new DesktopController({ targetDb: -12 });
+    let seed = 1;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const vols: number[] = [];
+    let applied = 100;
+    for (let t = 0; t < 200; t++) {
+      // Speech peaks around -10 dB +-8 dB, with frequent dips to silence between syllables.
+      const level = rand() < 0.25 ? 0 : amp(-10 + (rand() - 0.5) * 16);
+      const r = ctl.step([{ id: A, level, discordVolume: 100 }], 100);
+      for (const s of r.set) applied = s.volume;
+      if (t >= 100) vols.push(volumeToDb(applied));
+    }
+    const spread = Math.max(...vols) - Math.min(...vols);
+    expect(spread).toBeLessThan(4);
+    // Energy average of uniform -18..-2 dB is about -7.8 dB, so the gain settles near -12 - (-7.8).
+    const mean = vols.reduce((a, b) => a + b, 0) / vols.length;
+    expect(mean).toBeGreaterThan(-6);
+    expect(mean).toBeLessThan(-2.5);
   });
 });

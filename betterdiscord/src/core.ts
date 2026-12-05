@@ -7,8 +7,9 @@
 // users that must get Discord's own volume back.
 //
 // Discord volume units: 100 = unity gain, linear amplitude, max 200 (+6 dB).
-// `audioLevel` is measured after the local volume (confirmed in the probe), so
-// the input level is the measured level minus the volume currently applied.
+// `audioLevel` is measured before the local volume: in the probe, users at
+// volume ~18 (-15 dB) still peaked near 0 dBFS. levelIsPostVolume stays as an
+// option in case a Discord update changes that.
 
 import { Normalizer, SILENCE_DB, dbToLinear, type NormalizerConfig } from '../../src/normalizer';
 
@@ -24,19 +25,34 @@ export interface DesktopSettings {
   targetDb: number;
   maxBoostDb: number;
   maxCutDb: number;
+  /** How quickly the correction follows changes. */
+  smoothing: SmoothingId;
   /** User IDs left at Discord's own volume. */
   excluded: string[];
-  /** audioLevel includes the volume we set (true on Discord desktop as of 2026-12). */
+  /** audioLevel includes the volume we set (false on Discord desktop as of 2026-12). */
   levelIsPostVolume: boolean;
 }
 
+export type SmoothingId = 'smooth' | 'normal' | 'fast';
+
+/**
+ * audioLevel is a peak-like value sampled every ~100 ms, much noisier than the
+ * web version's RMS blocks, so the time constants are longer than on the web.
+ */
+export const SMOOTHING: Record<SmoothingId, { label: string; attackMs: number; releaseMs: number }> = {
+  smooth: { label: 'Smooth', attackMs: 600, releaseMs: 2500 },
+  normal: { label: 'Normal', attackMs: 300, releaseMs: 1200 },
+  fast: { label: 'Fast', attackMs: 120, releaseMs: 500 },
+};
+
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   enabled: true,
-  targetDb: -20,
+  targetDb: -12,
   maxBoostDb: 6,
-  maxCutDb: 18,
+  maxCutDb: 12,
+  smoothing: 'normal',
   excluded: [],
-  levelIsPostVolume: true,
+  levelIsPostVolume: false,
 };
 
 export interface UserReading {
@@ -94,8 +110,17 @@ export function normalizerConfigFor(s: DesktopSettings): Partial<NormalizerConfi
     ceilingDb: 0,
     gateOpenDb: -45,
     gateCloseDb: -50,
-    windowMs: 500,
-    minSpeechMs: 200,
+    // Bridge the gaps between syllables (audioLevel often drops to 0 between them).
+    hangoverMs: 600,
+    // Average many noisy samples; start adapting after a short phrase.
+    windowMs: 1500,
+    minSpeechMs: 300,
+    attackMs: (SMOOTHING[s.smoothing] ?? SMOOTHING.normal).attackMs,
+    releaseMs: (SMOOTHING[s.smoothing] ?? SMOOTHING.normal).releaseMs,
+    // Peaks swing a lot more than RMS: only react to a real jump (a shout), and a bit later.
+    shoutWindowMs: 300,
+    shoutMarginDb: 12,
+    shoutExtraCutDb: 6,
   };
 }
 

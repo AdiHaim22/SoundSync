@@ -28,10 +28,10 @@ without being saved to the account.
 
 ## Open questions
 
-1. **Is `audioLevel` measured before or after the local volume?** If after, the
-   normalizer must divide out the applied gain (or measure only while volume is
-   known). Test: `watch(250)` on a steady talker, then `setVolumeDirect(id, 30)`
-   and compare the level before and after.
+1. ~~Is `audioLevel` measured before or after the local volume?~~ **Before.**
+   Users at a stored volume of ~18 (-15 dB) still peaked near 0 dBFS, which is
+   impossible after the volume. Plugin v0.1.0 assumed "after", compensated for its
+   own volume and cut people far too much; fixed in v0.1.1.
 2. **Volume scale.** `getLocalVolume` returned values such as 13-37 for users
    whose sliders read differently; we need the mapping between the slider %, the
    stored value and the actual gain in dB before converting normalizer output.

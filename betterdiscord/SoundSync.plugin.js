@@ -2,7 +2,7 @@
  * @name SoundSync
  * @author AdiHaim22
  * @description Automatically evens out how loud each person sounds in voice calls, on your side only. Never changes your saved Discord volumes. No audio is recorded or sent anywhere.
- * @version 0.1.0
+ * @version 0.1.1
  * @source https://github.com/AdiHaim22/SoundSync
  */
 // Generated from betterdiscord/src (SoundSync 0.2.0). Edit the sources, then run npm run build:bd.
@@ -263,13 +263,19 @@ var UNITY_VOLUME = 100;
 var MAX_VOLUME = 200;
 var RESEND_THRESHOLD_DB = 0.2;
 var SAMPLE_RATE = 48e3;
+var SMOOTHING = {
+  smooth: { label: "Smooth", attackMs: 600, releaseMs: 2500 },
+  normal: { label: "Normal", attackMs: 300, releaseMs: 1200 },
+  fast: { label: "Fast", attackMs: 120, releaseMs: 500 }
+};
 var DEFAULT_DESKTOP_SETTINGS = {
   enabled: true,
-  targetDb: -20,
+  targetDb: -12,
   maxBoostDb: 6,
-  maxCutDb: 18,
+  maxCutDb: 12,
+  smoothing: "normal",
   excluded: [],
-  levelIsPostVolume: true
+  levelIsPostVolume: false
 };
 function volumeToDb(volume) {
   return volume > 0 ? 20 * Math.log10(volume / UNITY_VOLUME) : -Infinity;
@@ -292,8 +298,17 @@ function normalizerConfigFor(s) {
     ceilingDb: 0,
     gateOpenDb: -45,
     gateCloseDb: -50,
-    windowMs: 500,
-    minSpeechMs: 200
+    // Bridge the gaps between syllables (audioLevel often drops to 0 between them).
+    hangoverMs: 600,
+    // Average many noisy samples; start adapting after a short phrase.
+    windowMs: 1500,
+    minSpeechMs: 300,
+    attackMs: (SMOOTHING[s.smoothing] ?? SMOOTHING.normal).attackMs,
+    releaseMs: (SMOOTHING[s.smoothing] ?? SMOOTHING.normal).releaseMs,
+    // Peaks swing a lot more than RMS: only react to a real jump (a shout), and a bit later.
+    shoutWindowMs: 300,
+    shoutMarginDb: 12,
+    shoutExtraCutDb: 6
   };
 }
 var DesktopController = class {
@@ -452,6 +467,7 @@ var DiscordVoice = class {
 var NAME = "SoundSync";
 var TICK_MS = 100;
 var FORCE_EVERY_MS = 2e3;
+var SETTINGS_VERSION = 2;
 function fmtDb(db) {
   if (!Number.isFinite(db) || db <= -100) return "\u2013";
   return `${db > 0 ? "+" : ""}${db.toFixed(1)}`;
@@ -553,13 +569,17 @@ var SoundSyncPlugin = class {
   }
   // ---- settings ----
   loadSettings() {
-    const saved = BdApi.Data.load(NAME, "settings");
-    return { ...DEFAULT_DESKTOP_SETTINGS, ...saved ?? {} };
+    const saved = BdApi.Data.load(NAME, "settings") ?? {};
+    const kept = saved.version === SETTINGS_VERSION ? saved : { enabled: saved.enabled, excluded: saved.excluded };
+    const out = { ...DEFAULT_DESKTOP_SETTINGS };
+    for (const [k, v] of Object.entries(kept)) if (v !== void 0 && k in out) out[k] = v;
+    out.levelIsPostVolume = DEFAULT_DESKTOP_SETTINGS.levelIsPostVolume;
+    return out;
   }
   update(patch) {
     const wasEnabled = this.ctl.current.enabled;
     this.ctl.setSettings(patch);
-    BdApi.Data.save(NAME, "settings", this.ctl.current);
+    BdApi.Data.save(NAME, "settings", { ...this.ctl.current, version: SETTINGS_VERSION });
     if (wasEnabled && !this.ctl.current.enabled) this.restore(this.ctl.releaseAll());
   }
   getSettingsPanel() {
@@ -599,10 +619,26 @@ var SoundSyncPlugin = class {
     const note = document.createElement("div");
     note.style.cssText = "color:var(--text-muted);font-size:12px;line-height:1.4";
     note.textContent = "Evens out how loud each person sounds, on your side only. Changes are applied to the call only and never saved to your Discord volume sliders; turning SoundSync off gives everyone their slider volume back.";
+    const choice = (label, options, value, onChange) => {
+      const l = document.createElement("label");
+      l.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px";
+      const sel = document.createElement("select");
+      sel.style.cssText = "padding:4px 8px;border-radius:4px;background:var(--input-background,#1e1f22);color:var(--text-normal);border:0";
+      for (const [v, text] of options) sel.add(new Option(text, v, false, v === value));
+      sel.onchange = () => onChange(sel.value);
+      l.append(label, sel);
+      return l;
+    };
     const s = this.ctl.current;
     root.append(
       toggle("Enabled", s.enabled, (on) => this.update({ enabled: on })),
-      slider("Target level", -40, -6, s.targetDb, "dB", (v) => this.update({ targetDb: v })),
+      slider("Target level (higher = everyone louder)", -30, 0, s.targetDb, "dB", (v) => this.update({ targetDb: v })),
+      choice(
+        "Reaction speed (Smooth = fewer jumps, slower to adapt)",
+        Object.entries(SMOOTHING).map(([id, p]) => [id, p.label]),
+        s.smoothing,
+        (v) => this.update({ smoothing: v })
+      ),
       slider("Max boost (Discord allows up to +6)", 0, 6, s.maxBoostDb, "dB", (v) => this.update({ maxBoostDb: v })),
       slider("Max cut", 0, 30, s.maxCutDb, "dB", (v) => this.update({ maxCutDb: v }))
     );
